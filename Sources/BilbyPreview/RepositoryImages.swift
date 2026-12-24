@@ -27,6 +27,7 @@ enum PreviewCaptions {
         ])
         model.apply(.live("And the bridge round term sheet"), at: .seconds(20))
         model.apply(.draft("Y la hoja de términos de la ronda puente"), at: .seconds(20))
+        model.apply(.live("And the bridge round term sheet"), at: .seconds(21))
         return model
     }
 

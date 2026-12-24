@@ -17,7 +17,8 @@ public struct Transcript: Sendable {
     }
 
     public mutating func append(_ clause: Clause) -> Line {
-        let line = Line(id: nextID, source: clause.text, translation: nil, at: clause.at)
+        let line = Line(
+            id: nextID, source: clause.text, translation: nil, at: clause.at, sourceLanguage: clause.sourceLanguage)
         lines.append(line)
         pending.append(line.id)
         nextID += 1
@@ -40,8 +41,7 @@ public struct Transcript: Sendable {
         guard let translation,
             let index = lines.firstIndex(where: { $0.id == id })
         else { return true }
-        let old = lines[index]
-        lines[index] = Line(id: old.id, source: old.source, translation: translation, at: old.at)
+        lines[index] = lines[index].translated(translation)
         return true
     }
 }

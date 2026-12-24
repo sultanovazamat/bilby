@@ -1,6 +1,18 @@
 import CryptoKit
 import Foundation
 
+enum SpeechModel: String, CaseIterable, Sendable {
+    case unified = "speech-model"
+    case multilingual = "tdt-model"
+
+    var repository: String {
+        switch self {
+        case .unified: "FluidInference/parakeet-unified-en-0.6b-coreml"
+        case .multilingual: "FluidInference/parakeet-tdt-0.6b-v3-coreml"
+        }
+    }
+}
+
 enum SpeechModelError: Error, CustomStringConvertible {
     case manifest, unsafeCache, integrity, download
 
@@ -27,7 +39,7 @@ struct SpeechModelManifest: Decodable, Sendable {
 
     func validate() throws {
         let hex = CharacterSet(charactersIn: "0123456789abcdef")
-        guard repository == "FluidInference/parakeet-unified-en-0.6b-coreml",
+        guard SpeechModel.allCases.contains(where: { $0.repository == repository }),
             revision.count == 40, revision.unicodeScalars.allSatisfy(hex.contains),
             !files.isEmpty, files.count <= 100,
             Set(files.map(\.path)).count == files.count
@@ -67,17 +79,21 @@ actor PinnedSpeechModel {
     typealias Fetch = @Sendable (URL, Int64, @escaping Receive) async throws -> Void
 
     static let shared = PinnedSpeechModel()
+    static let multilingual = PinnedSpeechModel(model: .multilingual)
+    private let model: SpeechModel
     private let manifest: SpeechModelManifest?
     private let cacheRoot: URL
     private let fetch: Fetch
     private var preparation: Task<URL, Error>?
 
     init(
+        model: SpeechModel = .unified,
         manifest: SpeechModelManifest? = nil,
         cacheRoot: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Bilby/SpeechModels", isDirectory: true),
         fetch: @escaping Fetch = SpeechModelDownload.fetch
     ) {
+        self.model = model
         self.manifest = manifest
         self.cacheRoot = cacheRoot
         self.fetch = fetch
@@ -92,7 +108,8 @@ actor PinnedSpeechModel {
                 preparation.cancel()
             }
         }
-        let manifest = try manifest ?? Self.bundledManifest()
+        let manifest = try manifest ?? Self.bundledManifest(model)
+        guard manifest.repository == model.repository else { throw SpeechModelError.manifest }
         try manifest.validate()
         let cacheRoot = cacheRoot
         let fetch = fetch
@@ -157,7 +174,7 @@ actor PinnedSpeechModel {
 
     /// SwiftPM's generated Bundle.module embeds a build-directory fallback.
     /// Resolve the copied resource bundle explicitly for a portable .app.
-    static func bundledManifest() throws -> SpeechModelManifest {
+    static func bundledManifest(_ model: SpeechModel = .unified) throws -> SpeechModelManifest {
         // A packaged app must not fall back to a sidecar outside its signed
         // bundle if its own manifest is absent. Bare tools and tests keep
         // SwiftPM's adjacent-bundle layout.
@@ -170,7 +187,7 @@ actor PinnedSpeechModel {
         for directory in candidates.compactMap({ $0 }) {
             let bundleURL = directory.appendingPathComponent("Bilby_BilbySources.bundle")
             if let bundle = Bundle(url: bundleURL),
-                let url = bundle.url(forResource: "speech-model", withExtension: "json")
+                let url = bundle.url(forResource: model.rawValue, withExtension: "json")
             {
                 return try JSONDecoder().decode(SpeechModelManifest.self, from: Data(contentsOf: url))
             }

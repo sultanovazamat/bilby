@@ -29,6 +29,7 @@ public final class CaptionModel {
 
     /// Source text, updating word by word. Sub-second.
     public private(set) var live = ""
+    public private(set) var liveLanguage: Language?
     /// Committed lines, oldest first. A line is never rewritten.
     public private(set) var lines: [Line] = []
     /// Provisional translation of the sentence being spoken. This one may
@@ -44,7 +45,7 @@ public final class CaptionModel {
     private var settledThrough: Line.ID?
     private var held: Pair?
     private var holdUntil: Duration?
-    private var waiting: Pair?
+    private var waiting: [Pair] = []
     @ObservationIgnored private let start = ContinuousClock.now
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored public var onTimedChange: (() -> Void)?
@@ -57,9 +58,10 @@ public final class CaptionModel {
         currentID = nil
         settledThrough = keepingHistory ? latest?.id : nil
         held = nil
-        waiting = nil
+        waiting.removeAll()
         holdUntil = nil
         live = ""
+        liveLanguage = nil
         if !keepingHistory { lines = [] }
         clearDraft()
         provisional = nil
@@ -90,13 +92,14 @@ public final class CaptionModel {
     public func apply(_ event: CaptionEvent, at now: Duration) {
         advance(to: now)
         switch event {
-        case .live(let text):
-            if !text.hasPrefix(live) {
+        case .live(let text, let language):
+            if liveLanguage != language || !text.hasPrefix(live) {
                 clearDraft()
             } else if text != live {
                 presentation.supersede()
             }
             live = text
+            liveLanguage = language
             if !text.isEmpty { status = nil }
         case .line(let line):
             status = nil
@@ -104,15 +107,18 @@ public final class CaptionModel {
             if lines.count > Self.historyLimit { lines.removeFirst(lines.count - Self.historyLimit) }
             currentID = line.id
             let body = line.source.trimmingCharacters(in: .punctuationCharacters)
-            provisional = !draft.isEmpty && (line.source == draftSource || body == draftSource) ? draft : nil
+            provisional =
+                !draft.isEmpty && line.sourceLanguage == liveLanguage
+                    && (line.source == draftSource || body == draftSource) ? draft : nil
             live = ""
+            liveLanguage = nil
             clearDraft()
         case .translated(let id, let text):
             settle(id, translation: text, at: now)
         case .unavailable(let id):
             if let id { settle(id, translation: nil, at: now) } else { clearDraft() }
-        case .draft(let text):
-            guard !live.isEmpty else { return }
+        case .draft(let text, let language):
+            guard !live.isEmpty, liveLanguage == language else { return }
             draftSource = live
             presentation.update(text, source: live, at: now)
         }
@@ -131,15 +137,24 @@ public final class CaptionModel {
         if let translation { lines[index] = lines[index].translated(translation) }
         if id == currentID { provisional = nil }
         let pair = Pair(source: lines[index].source, translation: translation, settled: true)
-        // One waiting final, independent of live drafts. Faster speech
-        // replaces the waiting slot and remains complete in history.
-        if held == nil { hold(pair, at: now) } else { waiting = pair }
+        // Preserve a three-sentence burst. Beyond that, keep the next
+        // sentence and the newest one. History retains every final.
+        if held == nil {
+            hold(pair, at: now)
+        } else {
+            if waiting.count == 2 { waiting.removeLast() }
+            waiting.append(pair)
+            if waiting.count == 2, let holdUntil {
+                self.holdUntil = min(holdUntil, now + .milliseconds(900))
+            }
+        }
     }
 
     private func hold(_ pair: Pair, at now: Duration) {
         held = pair
         let characters = (pair.translation ?? pair.source).count
-        holdUntil = now + .milliseconds(min(3000, max(900, characters * 50)))
+        let duration = waiting.isEmpty ? min(3000, max(900, characters * 50)) : 900
+        holdUntil = now + .milliseconds(duration)
     }
 
     func advance(to now: Duration) {
@@ -147,9 +162,8 @@ public final class CaptionModel {
         if let holdUntil, now >= holdUntil {
             held = nil
             self.holdUntil = nil
-            if let waiting {
-                self.waiting = nil
-                hold(waiting, at: now)
+            if !waiting.isEmpty {
+                hold(waiting.removeFirst(), at: now)
             }
         }
     }

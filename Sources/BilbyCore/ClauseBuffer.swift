@@ -63,7 +63,7 @@ public struct ClauseBuffer: Sendable {
             rest = rest[cut...]
             let text = piece.trimmed
             if text.contains(where: { $0.isLetter || $0.isNumber }) {
-                clauses.append(Clause(text: text, at: utterance.at))
+                clauses.append(Clause(text: text, at: utterance.at, sourceLanguage: utterance.sourceLanguage))
             }
         }
         pending = rest.trimmed

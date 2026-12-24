@@ -6,5 +6,5 @@
 /// strings.
 
 public protocol Translating: Sendable {
-    func translate(_ text: String, to language: Language) async throws -> String
+    func translate(_ text: String, from source: Language, to target: Language) async throws -> String
 }

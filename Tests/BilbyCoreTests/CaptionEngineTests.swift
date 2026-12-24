@@ -61,7 +61,7 @@ struct CaptionEngineTests {
                 .line(
                     Line(
                         id: 0, source: "we ship on Friday.",
-                        translation: nil, at: .zero)),
+                        translation: nil, at: .zero, sourceLanguage: .english)),
                 .live(""),
             ])
         #expect(engine.nextPending?.source == "we ship on Friday.")

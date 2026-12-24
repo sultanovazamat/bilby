@@ -6,6 +6,21 @@ import Testing
 @Suite("Caption model")
 @MainActor
 struct CaptionModelTests {
+    @Test("changing the language withdraws a draft even when the source text agrees")
+    func languageChange() {
+        let model = CaptionModel()
+        model.apply(.live("Test audio"))
+        model.apply(.draft("Проверить звук"))
+        model.apply(.live("Test audio", sourceLanguage: nil))
+        model.apply(.draft("Late", sourceLanguage: Language("en")))
+        #expect(model.pair?.translation == nil)
+        model.apply(.live("Test audio", sourceLanguage: Language("de")))
+        model.apply(.draft("Тестовый звук", sourceLanguage: Language("de")))
+        #expect(model.pair?.translation == "Тестовый звук")
+        model.apply(.unavailable(nil))
+        #expect(model.pair?.translation == nil)
+    }
+
     @Test("a throttled update invalidates the previous tail before its timer fires")
     func staleTail() {
         let model = CaptionModel()
@@ -114,9 +129,25 @@ struct CaptionModelTests {
         model.advance(to: .milliseconds(899))
         #expect(model.pair == .init(source: "One.", translation: "Один.", settled: true))
         model.advance(to: .milliseconds(900))
-        #expect(model.pair == .init(source: "Three.", translation: "Три.", settled: true))
+        #expect(model.pair == .init(source: "Two.", translation: "Два.", settled: true))
         model.advance(to: .milliseconds(1800))
+        #expect(model.pair == .init(source: "Three.", translation: "Три.", settled: true))
+        model.advance(to: .milliseconds(2700))
         #expect(model.pair == .init(source: "Four more", translation: "Ещё четыре", settled: false))
+    }
+
+    @Test("a longer burst catches up to the latest final without a growing backlog")
+    func prolongedBurst() {
+        let model = CaptionModel()
+        var engine = CaptionEngine()
+        for index in 0..<8 {
+            for event in engine.consume(Utterance("Line \(index)", isFinal: true)) { model.apply(event, at: .zero) }
+            for event in engine.resolve(index, translation: nil) { model.apply(event, at: .zero) }
+        }
+        model.advance(to: .milliseconds(900))
+        model.advance(to: .milliseconds(1800))
+        #expect(model.pair?.source == "Line 7")
+        #expect(model.lines.count == 8)
     }
 
     @Test("a pause releases the last word, but clearing the session cancels that release")

@@ -34,19 +34,23 @@ final class AudioClock: @unchecked Sendable {
     private var seconds = 0.0
 
     var position: Duration {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         return .seconds(seconds)
     }
 
     /// The same figure the recogniser times its words against.
     var elapsed: TimeInterval {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         return seconds
     }
 
     func advance(frames: Int, rate: Double) {
         guard rate > 0 else { return }
-        lock.lock(); seconds += Double(frames) / rate; lock.unlock()
+        lock.lock()
+        seconds += Double(frames) / rate
+        lock.unlock()
     }
 }
 
@@ -66,5 +70,28 @@ extension AVAudioPCMBuffer {
         // the end of it, ninety-four times a second.
         vDSP_maxmgv(data[0], 1, &loudest, vDSP_Length(Int(frameLength) * stride))
         return loudest
+    }
+}
+
+/// Warm-up and capture must agree. The prototype cannot cause an ordinary
+/// launch to fetch or hold a second model.
+public enum RecognitionPath: Sendable {
+    case unified, multilingual
+
+    public init(arguments: [String]) {
+        self = arguments.contains("--multilingual") ? .multilingual : .unified
+    }
+
+    public func make(
+        onAudio: (@Sendable (Int) -> Void)? = nil,
+        onOverflow: @escaping @Sendable () -> Void = {},
+        cancellation: SessionCancellation? = nil
+    ) -> any AudioTranscribing {
+        switch self {
+        case .unified:
+            UnifiedTranscriber(onAudio: onAudio, onOverflow: onOverflow, cancellation: cancellation)
+        case .multilingual:
+            MultilingualTranscriber(onAudio: onAudio, onOverflow: onOverflow, cancellation: cancellation)
+        }
     }
 }

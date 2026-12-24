@@ -58,6 +58,16 @@ struct StatusTextTests {
 /// pipeline. These pin the state that makes it visible.
 @Suite("Translation that never comes back")
 struct NoTranslationTests {
+    @Test("same-language and unknown originals are speech and require no translation")
+    func originalOnly() {
+        let diagnostics = Diagnostics()
+        diagnostics.audio(4096)
+        for _ in 0..<4 { diagnostics.committedLine(needsTranslation: false) }
+        #expect(diagnostics.state == .flowing(lines: 4))
+        for _ in 0..<3 { diagnostics.committedLine(needsTranslation: true) }
+        #expect(diagnostics.state == .noTranslation(lines: 7))
+    }
+
     private func diagnostics(lines: Int, translations: Int) -> Diagnostics {
         let counter = Diagnostics()
         counter.audio(4096)

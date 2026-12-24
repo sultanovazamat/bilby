@@ -64,7 +64,7 @@ public final class SetupModel {
     public private(set) var isLoadingLanguages = false
     public private(set) var languageError: String?
     public private(set) var preparation: Preparation?
-    public private(set) var caption: (source: String, translation: String)?
+    public private(set) var caption: (source: String, translation: String?)?
     /// Whether Bilby starts at login, offered on the last page.
     public private(set) var opensAtLogin: Bool
     /// What to tell the user when registering did not simply work.
@@ -183,8 +183,8 @@ public final class SetupModel {
         }
     }
 
-    public func show(_ source: String, _ translation: String) {
-        guard isActive, step == .tryIt, !translation.isEmpty else { return }
+    public func show(_ source: String, _ translation: String?) {
+        guard isActive, step == .tryIt, !source.isEmpty, translation?.isEmpty != true else { return }
         caption = (source, translation)
     }
 

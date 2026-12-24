@@ -42,21 +42,29 @@ public struct CaptionSession: Sendable {
             var engine = CaptionEngine(policy: policy, firstLineID: firstLineID)
 
             var lastDraft = ""
+            var lastLanguage: Language?
             var lastDraftAt: ContinuousClock.Instant?
 
             for await utterance in utterances {
                 guard !Task.isCancelled, !cancellation.isCancelled else { break }
                 pulse.heard()
                 let events = engine.consume(utterance)
-                if utterance.isFinal || engine.nextPending != nil || engine.draftable == nil {
+                if utterance.isFinal || engine.nextPending != nil || engine.draftable == nil
+                    || lastLanguage != utterance.sourceLanguage
+                {
                     lastDraft = ""
                     lastDraftAt = nil
                 }
+                lastLanguage = utterance.sourceLanguage
                 for event in events { continuation.yield(event) }
 
                 while let line = engine.nextPending {
+                    guard let source = line.sourceLanguage, !source.matches(target) else {
+                        for event in engine.resolve(line.id, translation: nil) { continuation.yield(event) }
+                        continue
+                    }
                     pulse.translating(chars: line.source.count)
-                    let translation = try? await translator.translate(line.source, to: target)
+                    let translation = try? await translator.translate(line.source, from: source, to: target)
                     guard !Task.isCancelled else { break }
                     pulse.translated()
                     for event in engine.resolve(line.id, translation: translation) {
@@ -68,18 +76,18 @@ public struct CaptionSession: Sendable {
                 // The words are recognised about 1.2 s before the model
                 // decides the sentence ended. Translating them now is what
                 // takes the reader's wait from 1.6 s down to under half.
-                if let draft = engine.draftable,
+                if let source = utterance.sourceLanguage, !source.matches(target), let draft = engine.draftable,
                     draft != lastDraft,
                     lastDraftAt.map({ ContinuousClock.now - $0 >= draftInterval }) ?? true
                 {
                     lastDraft = draft
                     lastDraftAt = ContinuousClock.now
                     pulse.translating(chars: draft.count)
-                    let text = try? await translator.translate(draft, to: target)
+                    let text = try? await translator.translate(draft, from: source, to: target)
                     guard !Task.isCancelled else { break }
                     pulse.translated()
                     if let text {
-                        continuation.yield(.draft(text))
+                        continuation.yield(.draft(text, sourceLanguage: source))
                     } else {
                         lastDraft = ""
                         continuation.yield(.unavailable(nil))

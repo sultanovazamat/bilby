@@ -98,7 +98,12 @@ public final class CaptionPanel: NSPanel, NSWindowDelegate {
         // A view that has not been laid out yet reports nothing, and
         // believing it collapses the bar to a sliver.
         guard ideal > 1 else { return }
-        let target = NSRect(x: anchor.x, y: anchor.y, width: frame.width, height: ideal)
+        var target = NSRect(x: anchor.x, y: anchor.y, width: frame.width, height: ideal)
+        // A bar dragged near the top must grow down before the first
+        // words disappear. Keep the user's anchor for shorter captions.
+        if let bounds = screen?.visibleFrame {
+            target.origin.y = min(max(anchor.y, bounds.minY), bounds.maxY - ideal)
+        }
         guard target != frame else { return }
         setFrame(target, display: true)
     }

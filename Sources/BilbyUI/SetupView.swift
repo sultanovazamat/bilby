@@ -107,7 +107,8 @@ public struct SetupView: View {
         case .welcome: "Bilby lives in the menu bar, with no icon in the Dock.\nClick it whenever you want captions."
         case .permission: "Bilby needs permission to hear audio from other apps.\nYour microphone is never used."
         case .language: "Choose the language you’d like to read.\nTranslation happens right here on your Mac."
-        case .tryIt: "Play something with speech and captions appear at the bottom\nof your screen. Later, start them from Bilby in the menu bar."
+        case .tryIt:
+            "Play something with speech and captions appear at the bottom\nof your screen. Later, start them from Bilby in the menu bar."
         }
     }
 
@@ -152,11 +153,13 @@ public struct SetupView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                 if let caption = model.caption {
-                    Text(caption.source)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                    Text(caption.translation)
+                    if caption.translation != nil {
+                        Text(caption.source)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    Text(caption.translation ?? caption.source)
                         .font(.system(size: 16, weight: .medium, design: .rounded))
                         .lineLimit(3)
                 } else if case .failed(let message) = model.readiness {
@@ -213,7 +216,7 @@ public struct SetupView: View {
                 ProgressView("Finding languages…").controlSize(.small)
             } else if !model.languages.isEmpty {
                 Picker(
-                    "Translate English into",
+                    "Read captions in",
                     selection: Binding(
                         get: { model.selectedLanguageCode },
                         set: { model.selectLanguage($0) }

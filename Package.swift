@@ -39,5 +39,6 @@ let package = Package(
         .testTarget(name: "BilbyCoreTests", dependencies: ["BilbyCore"]),
         .testTarget(name: "BilbyUITests", dependencies: ["BilbyUI"]),
         .testTarget(name: "BilbySourcesTests", dependencies: ["BilbySources"]),
+        .testTarget(name: "BilbyIntegrationTests", dependencies: ["BilbyCore", "BilbySources", "BilbyUI"]),
     ]
 )

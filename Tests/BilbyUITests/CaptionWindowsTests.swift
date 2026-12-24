@@ -8,6 +8,27 @@ import Testing
 @MainActor
 @Suite("Caption windows")
 struct CaptionWindowsTests {
+    @Test("growing near the upper edge keeps the beginning of the caption on screen")
+    func upperEdge() throws {
+        _ = NSApplication.shared
+        let bounds = try #require(NSScreen.main?.visibleFrame)
+        let text = String(repeating: "a longer sentence ", count: 32)
+        let panel = CaptionPanel(
+            content: Text(text).font(.system(size: 22)).fixedSize(horizontal: false, vertical: true),
+            rememberPosition: false)
+        defer { panel.close() }
+        panel.fitContent()
+        let inset = bounds.height - panel.frame.height - 20
+        panel.placeAtBottom(inset: inset)
+        let original = panel.frame
+        panel.setWidth(480)
+        panel.fitContent()
+        #expect(panel.frame.height > original.height + 20)
+        #expect(panel.frame.maxY <= bounds.maxY + 1)
+        panel.setWidth(880)
+        #expect(abs(panel.frame.minY - original.minY) <= 1)
+    }
+
     @Test("the floating panel accommodates the same wrapped text as a constrained preview")
     func wrappedHeight() {
         _ = NSApplication.shared

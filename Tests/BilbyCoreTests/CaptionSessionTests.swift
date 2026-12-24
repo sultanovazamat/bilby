@@ -5,12 +5,62 @@ import Testing
 
 @Suite("CaptionSession")
 struct CaptionSessionTests {
+    private actor PairRecorder: Translating {
+        private(set) var pairs: [String] = []
+
+        func translate(_ text: String, from source: Language, to target: Language) async throws -> String {
+            pairs.append(source.code + "-" + target.code)
+            if text == "Nicht installiert." { throw EchoTranslator.Failed() }
+            return source.code + " " + text
+        }
+    }
+
+    @Test("one reading language across English, German, Russian, uncertain and unavailable turns")
+    func sourceRouting() async {
+        let recorder = PairRecorder()
+        let session = CaptionSession(translator: recorder, target: Language("ru"), draftInterval: .zero)
+        let turns: [Utterance] = [
+            .init("We ship today.", isFinal: true, sourceLanguage: Language("en")),
+            .init("Wir liefern heute.", isFinal: true, sourceLanguage: Language("de")),
+            .init("Мы выпускаем сегодня.", isFinal: true, sourceLanguage: Language("ru-RU")),
+            .init("OK", isFinal: true, sourceLanguage: nil),
+            .init("Nicht installiert.", isFinal: true, sourceLanguage: Language("de")),
+        ]
+        var events: [CaptionEvent] = []
+        for await event in session.events(from: stream(turns)) { events.append(event) }
+        let lines = events.compactMap { if case .line(let line) = $0 { line } else { nil } }
+        #expect(lines.map(\.source) == turns.map(\.text))
+        #expect(lines.map(\.sourceLanguage) == turns.map(\.sourceLanguage))
+        #expect(await recorder.pairs == ["en-ru", "de-ru", "de-ru"])
+        #expect(events.contains(.translated(0, "en We ship today.")))
+        #expect(events.contains(.translated(1, "de Wir liefern heute.")))
+        for id in 2...4 { #expect(events.contains(.unavailable(id))) }
+    }
+
+    @Test("draft identity includes the language and uncertain or same-language drafts stay original")
+    func draftRouting() async {
+        let recorder = PairRecorder()
+        let session = CaptionSession(translator: recorder, target: Language("ru"))
+        let turns: [Utterance] = [
+            .init("Test audio", sourceLanguage: Language("en")),
+            .init("Test audio", sourceLanguage: Language("de")),
+            .init("Test audio", sourceLanguage: nil),
+            .init("Всё готово", sourceLanguage: Language("ru")),
+        ]
+        var events: [CaptionEvent] = []
+        for await event in session.events(from: stream(turns)) { events.append(event) }
+        #expect(await recorder.pairs == ["en-ru", "de-ru"])
+        #expect(events.contains(.draft("de Test audio", sourceLanguage: Language("de"))))
+        #expect(events.contains(.live("Test audio", sourceLanguage: nil)))
+        #expect(events.last == .live("Всё готово", sourceLanguage: Language("ru")))
+    }
+
     private actor RecordingTranslator: Translating {
         private(set) var inputs: [String] = []
 
-        func translate(_ text: String, to language: Language) async throws -> String {
+        func translate(_ text: String, from source: Language, to language: Language) async throws -> String {
             inputs.append(text)
-            return try await EchoTranslator().translate(text, to: language)
+            return try await EchoTranslator().translate(text, from: source, to: language)
         }
     }
 
@@ -56,7 +106,7 @@ struct CaptionSessionTests {
 
         init(started: AsyncStream<Void>.Continuation) { self.started = started }
 
-        func translate(_ text: String, to language: Language) async throws -> String {
+        func translate(_ text: String, from source: Language, to language: Language) async throws -> String {
             await withCheckedContinuation { continuation in
                 waiting = continuation
                 started.yield(())
@@ -137,7 +187,7 @@ struct CaptionSessionTests {
     @Test("the sentence still being spoken is translated before it ends")
     func draftsUnfinishedSpeech() async {
         let events = await run([Utterance("we should ship the beta")])
-        let drafts = events.compactMap { if case .draft(let text) = $0 { text } else { nil } }
+        let drafts = events.compactMap { if case .draft(let text, _) = $0 { text } else { nil } }
         #expect(drafts == ["[ru] we should ship the beta"])
     }
 

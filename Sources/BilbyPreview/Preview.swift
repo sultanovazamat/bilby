@@ -117,6 +117,7 @@ struct Preview {
     private static func qualityScenes(_ scheme: ColorScheme, _ appearance: String, _ directory: URL) throws {
         let model = CaptionModel()
         var engine = CaptionEngine()
+        var time: Duration = .zero
         func frame(_ name: String, width: Double = 560) throws {
             model.type = TextSize.large.type(systemScale: 1)
             let bar = CaptionBar(model: model, perform: { _ in })
@@ -126,11 +127,12 @@ struct Preview {
             try save(bar, to: directory.appendingPathComponent("quality-\(name)-\(appearance).png"))
         }
         func update(_ source: String, _ translation: String?, final: Bool = false) {
-            for event in engine.consume(Utterance(source, isFinal: final)) { model.apply(event) }
+            time += .milliseconds(400)
+            for event in engine.consume(Utterance(source, isFinal: final)) { model.apply(event, at: time) }
             while let line = engine.nextPending {
-                for event in engine.resolve(line.id, translation: translation) { model.apply(event) }
+                for event in engine.resolve(line.id, translation: translation) { model.apply(event, at: time) }
             }
-            if !final, let translation { model.apply(.draft(translation)) }
+            if !final, let translation { model.apply(.draft(translation), at: time) }
         }
 
         let source =
@@ -145,6 +147,9 @@ struct Preview {
         try frame("long")
         update("All clear", "Всё готово")
         try frame("next")
+        time += .seconds(3)
+        model.apply(.live("All clear"), at: time)
+        try frame("after-pause")
         model.clear()
         update("We are going to call", "Мы собираемся позвонить")
         try frame("call")
@@ -163,6 +168,13 @@ struct Preview {
         model.clear(keepingHistory: true)
         update("New session", nil)
         try frame("restart")
+        model.clear()
+        let turn = Utterance("Мы готовы начинать.", isFinal: true, sourceLanguage: Language("ru"))
+        for event in engine.consume(turn) { model.apply(event, at: time) }
+        if let line = engine.nextPending {
+            for event in engine.resolve(line.id, translation: nil) { model.apply(event, at: time) }
+        }
+        try frame("original")
     }
 
     static func render(_ side: CGFloat, listening: Bool) {

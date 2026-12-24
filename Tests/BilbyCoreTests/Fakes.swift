@@ -5,7 +5,7 @@ struct EchoTranslator: Translating {
     var failOn: Set<String> = []
     struct Failed: Error {}
 
-    func translate(_ text: String, to language: Language) async throws -> String {
+    func translate(_ text: String, from source: Language, to language: Language) async throws -> String {
         if failOn.contains(text) { throw Failed() }
         return "[\(language.code)] \(text)"
     }

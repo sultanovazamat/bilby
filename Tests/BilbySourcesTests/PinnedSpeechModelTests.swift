@@ -116,6 +116,17 @@ import Testing
         #expect(manifest.revision == "d32e972dd4315f1dc3f6be28fb2aab0ab3e80358")
     }
 
+    @Test func multilingualModelIsSeparatelyPinned() throws {
+        let manifest = try PinnedSpeechModel.bundledManifest(.multilingual)
+        try manifest.validate()
+        #expect(manifest.repository == "FluidInference/parakeet-tdt-0.6b-v3-coreml")
+        #expect(manifest.revision == "7dd20fe6b1797d35f5e3307e8b1732d9a178edfe")
+        #expect(manifest.files.count == 20)
+        #expect(manifest.files.reduce(0) { $0 + $1.size } == 632_169_729)
+        #expect(manifest.files.contains { $0.path == "Encoder_v2.mlmodelc/weights/weight.bin" })
+        #expect(manifest.files.contains { $0.path == "JointDecisionv3.mlmodelc/weights/weight.bin" })
+    }
+
     @Test func downloadedFilesArePrivateAndHardLinksAreRejected() async throws {
         let (root, manifest) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

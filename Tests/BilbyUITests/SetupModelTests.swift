@@ -155,6 +155,9 @@ struct SetupModelTests {
         #expect(model.canContinue)
         model.show("Hello", "Привет")
         #expect(model.caption?.translation == "Привет")
+        model.show("Добрый день", nil)
+        #expect(model.caption?.source == "Добрый день")
+        #expect(model.caption?.translation == nil)
     }
 
     @Test("the last page can always be left, caption or not")
@@ -213,7 +216,10 @@ struct SetupModelTests {
         let model = SetupModel(
             checkAudio: { .granted }, openSettings: {}, startListening: {},
             loadLanguages: {
-                [.init(code: "ru", name: "Russian", isInstalled: false), .init(code: "de", name: "German", isInstalled: false)]
+                [
+                    .init(code: "ru", name: "Russian", isInstalled: false),
+                    .init(code: "de", name: "German", isInstalled: false),
+                ]
             },
             preferredLanguages: ["en-US", "de-DE", "ru-RU"]
         )
@@ -241,7 +247,10 @@ struct SetupModelTests {
         let model = SetupModel(
             checkAudio: { .granted }, openSettings: {}, startListening: {},
             loadLanguages: {
-                [.init(code: "ru", name: "Russian", isInstalled: true), .init(code: "de", name: "German", isInstalled: true)]
+                [
+                    .init(code: "ru", name: "Russian", isInstalled: true),
+                    .init(code: "de", name: "German", isInstalled: true),
+                ]
             },
             selectedLanguageCode: "ru", preferredLanguages: ["de-DE"]
         )
@@ -288,7 +297,10 @@ struct SetupModelTests {
         let model = SetupModel(
             checkAudio: { .granted }, openSettings: {}, startListening: {},
             loadLanguages: {
-                [.init(code: "fr", name: "French", isInstalled: true), .init(code: "de", name: "German", isInstalled: true)]
+                [
+                    .init(code: "fr", name: "French", isInstalled: true),
+                    .init(code: "de", name: "German", isInstalled: true),
+                ]
             },
             selectTarget: { chosen = $0 },
             selectedLanguageCode: "fr", startingAt: .language

@@ -29,7 +29,9 @@ public struct CaptionEngine: Sendable {
         // The live line is the sentence being spoken — what the buffer has not
         // closed yet. Showing the utterance itself put the whole session on
         // screen, because the recogniser reports everything said so far.
-        if !utterance.isFinal || events.isEmpty { events.append(.live(buffer.pending)) }
+        if !utterance.isFinal || events.isEmpty {
+            events.append(.live(buffer.pending, sourceLanguage: utterance.sourceLanguage))
+        }
         return events
     }
 

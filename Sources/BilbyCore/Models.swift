@@ -1,9 +1,16 @@
 import Foundation
 
-/// A language captions can be translated into. BCP-47, e.g. "ru".
+/// A source or reading language, in BCP-47 form.
 public struct Language: Hashable, Sendable {
     public let code: String
     public init(_ code: String) { self.code = code }
+
+    public static let english = Language("en")
+
+    /// Recognition can return a region while the reading menu uses bare codes.
+    public func matches(_ other: Language) -> Bool {
+        Locale.Language(identifier: code).languageCode == Locale.Language(identifier: other.code).languageCode
+    }
 }
 
 /// One recognition result from the transcriber.
@@ -14,11 +21,16 @@ public struct Utterance: Equatable, Sendable {
     public let text: String
     public let isFinal: Bool
     public let at: Duration
+    /// Unified is English. Multilingual callers pass nil for uncertain speech.
+    public let sourceLanguage: Language?
 
-    public init(_ text: String, isFinal: Bool = false, at: Duration = .zero) {
+    public init(
+        _ text: String, isFinal: Bool = false, at: Duration = .zero, sourceLanguage: Language? = .english
+    ) {
         self.text = text
         self.isFinal = isFinal
         self.at = at
+        self.sourceLanguage = sourceLanguage
     }
 }
 
@@ -26,6 +38,13 @@ public struct Utterance: Equatable, Sendable {
 public struct Clause: Equatable, Sendable {
     public let text: String
     public let at: Duration
+    public let sourceLanguage: Language?
+
+    init(text: String, at: Duration, sourceLanguage: Language? = .english) {
+        self.text = text
+        self.at = at
+        self.sourceLanguage = sourceLanguage
+    }
 }
 
 /// One caption line on screen. Once translated it is never rewritten.
@@ -34,20 +53,21 @@ public struct Line: Equatable, Sendable, Identifiable {
     public let source: String
     public let translation: String?
     public let at: Duration
+    public let sourceLanguage: Language?
 }
 
 extension Line {
     /// A copy carrying its translation, for presentation. `Transcript` still
     /// refuses to translate the same line twice — this only renders it.
     public func translated(_ text: String) -> Line {
-        Line(id: id, source: source, translation: text, at: at)
+        Line(id: id, source: source, translation: text, at: at, sourceLanguage: sourceLanguage)
     }
 }
 
 /// Everything the caption bar draws.
 public enum CaptionEvent: Equatable, Sendable {
     /// Live source text for the top line, updating word by word.
-    case live(String)
+    case live(String, sourceLanguage: Language? = .english)
     /// A committed line. Its translation is still missing.
     case line(Line)
     /// The translation for a line that was already shown.
@@ -57,7 +77,7 @@ public enum CaptionEvent: Equatable, Sendable {
     /// A provisional translation of the sentence still being spoken. Unlike a
     /// line it may change, and it exists because waiting for the model to
     /// commit to a full stop costs 1.2 s — measured.
-    case draft(String)
+    case draft(String, sourceLanguage: Language = .english)
 }
 
 extension StringProtocol {

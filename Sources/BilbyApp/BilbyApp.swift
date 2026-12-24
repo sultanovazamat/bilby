@@ -131,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     @ObservationIgnored private var warming: Task<Readiness, Never>?
+    @ObservationIgnored private let recognition = RecognitionPath(arguments: CommandLine.arguments)
     @ObservationIgnored private var attemptedAt = ContinuousClock.now - .seconds(60)
     /// When the model began loading onto the Neural Engine, which reports
     /// nothing while it does: the estimate counts from here.
@@ -381,7 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         attemptedAt = ContinuousClock.now
         readiness = .preparing(nil)
         loadStarted = ContinuousClock.now
-        let transcriber = UnifiedTranscriber()
+        let transcriber = recognition.make()
         // The delegate lives as long as the app, so a strong capture is fine.
         let task = Task.detached { () -> Readiness in
             let final = await transcriber.warmUp { partial in
@@ -610,7 +611,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let overflow: @Sendable () -> Void = { failure(.overloaded) }
             let tap = SystemAudioTap(onFailure: failure)
             let id = app.id
-            let transcriber = UnifiedTranscriber(
+            let transcriber = recognition.make(
                 onAudio: { counter.audio($0) }, onOverflow: overflow, cancellation: cancellation)
             let utterances = transcriber.utterances(from: {
                 // Follow helper processes as browser tabs and audio routes change.
@@ -625,15 +626,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for await event in session.events(from: utterances) {
                 guard !Task.isCancelled, generation == mine else { break }
                 switch event {
-                case .unavailable:
-                    break
+                case .unavailable(let id):
+                    if let id, let line = model.lines.last(where: { $0.id == id }) {
+                        setupModel?.show(line.source, nil)
+                    }
                 case .live:
                     diagnostics.heardSomething()
                 case .line(let line):
                     Log.write("lag \(lag(line.at)) to line — \(line.source.count) chars")
-                    diagnostics.committedLine()
+                    diagnostics.committedLine(
+                        needsTranslation: line.sourceLanguage.map { !$0.matches(chosenTarget) } ?? false)
                     pipeline = diagnostics.state
-                case .draft(let text):
+                case .draft(let text, _):
                     Log.write("draft — \(text.count) chars")
                 case .translated(let id, let text):
                     // Feed the setup window while it is open, so its empty

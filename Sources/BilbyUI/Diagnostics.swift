@@ -13,6 +13,7 @@ public final class Diagnostics: @unchecked Sendable {
     private var firstFrameAt: ContinuousClock.Instant?
     private var utterances = 0
     private var lines = 0
+    private var requests = 0
     private var translations = 0
     private var failure: TapFailure?
 
@@ -33,18 +34,29 @@ public final class Diagnostics: @unchecked Sendable {
     /// as if it were delay in the pipeline, and made a 0.4 s pipeline look
     /// like a twelve-second one.
     public var startedAt: ContinuousClock.Instant? {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         return firstFrameAt
     }
     public func heardSomething() { mutate { utterances += 1 } }
-    public func committedLine() { mutate { lines += 1 } }
+    public func committedLine(needsTranslation: Bool = true) {
+        mutate {
+            lines += 1
+            if needsTranslation { requests += 1 }
+        }
+    }
     public func translated() { mutate { translations += 1 } }
     public func failed(_ failure: TapFailure) { mutate { self.failure = failure } }
 
     public func reset() {
         mutate {
-            frames = 0; utterances = 0; lines = 0; translations = 0
-            failure = nil; firstFrameAt = nil
+            frames = 0
+            utterances = 0
+            lines = 0
+            translations = 0
+            requests = 0
+            failure = nil
+            firstFrameAt = nil
         }
     }
 
@@ -64,19 +76,22 @@ public final class Diagnostics: @unchecked Sendable {
     }
 
     public var state: State {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         if let failure { return .failed(failure) }
         if frames == 0 { return .noAudio }
-        if utterances == 0 { return .noSpeech(frames: frames) }
+        if utterances == 0 && lines == 0 { return .noSpeech(frames: frames) }
         if lines == 0 { return .noSentence(utterances: utterances) }
         // Three, not one: the first line is on screen while its translation
         // is still in flight, and two leaves room for one slow pair. Three
         // sentences with nothing back is not a slow pair.
-        if translations == 0, lines >= 3 { return .noTranslation(lines: lines) }
+        if translations == 0, requests >= 3 { return .noTranslation(lines: lines) }
         return .flowing(lines: lines)
     }
 
     private func mutate(_ change: () -> Void) {
-        lock.lock(); change(); lock.unlock()
+        lock.lock()
+        change()
+        lock.unlock()
     }
 }

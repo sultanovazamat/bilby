@@ -1,11 +1,7 @@
 import BilbyCore
 import SwiftUI
 
-/// Two lines, under a strip of window controls.
-///
-/// The source updates continuously so the bar is visibly alive; the
-/// translation lands a beat later and never changes once shown. That
-/// asymmetry is what makes a 0.4 s pipeline feel instant.
+/// One caption pair under a strip of window controls.
 ///
 /// The controls live in a band of their own along the top, tinted apart from
 /// the text: a caption that grew into the buttons would be both unreadable
@@ -33,9 +29,6 @@ public struct CaptionBar: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 if let pair = model.pair {
-                    // Same size and weight as the translation: people read
-                    // both, and shrinking the source turned it into
-                    // decoration.
                     // Wrap the bounded clause. Truncating either row can
                     // remove a negation or the condition that follows it.
                     Text(pair.source)

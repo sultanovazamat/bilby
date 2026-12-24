@@ -39,11 +39,10 @@ bar for those — and for a video, a podcast, or anything else your Mac plays.
   dimmer, so you can follow both. A draft translation follows the words as
   they come; when the sentence ends, it settles at full strength and does not
   change again.
-- **Keeps recent captions.** The green button turns the two-line bar into a
+- **Keeps recent captions.** The green button turns the bar into a
   scrollable column of the latest 500 sentences, for the moment you missed something.
-- **Stays out of the way.** Two lines along the bottom of the screen, which
-  never block a click when there is nothing to show. Text follows your system
-  size, or Small, Medium or Large.
+- **Stays out of the way.** The original and its translation wrap to fit
+  the bar. Text follows your system size, or Small, Medium or Large.
 - **Says when it is on.** While captions run, a dot sits at the end of the
   icon in the menu bar.
 
@@ -107,8 +106,23 @@ Everything is in the menu bar icon:
 On the bar itself, red stops captions, and green opens the column with recent
 captions. *Open Bilby when I log in* is on the last page of setup.
 
-Speech is recognised in English. Translation goes into any language Apple's
-Translation framework offers for English.
+By default, speech is recognised in English. Translation goes into any
+language Apple's Translation framework offers for English.
+
+### Experimental multilingual input
+
+Quit Bilby first, then run `swift run Bilby --multilingual` from this
+checkout. Select the reading language once and choose an app as usual.
+The prototype tries English, German and Russian speech. It loads a separate
+verified Parakeet TDT v3 model (632 MB on first use) in place of Unified.
+Relaunch normally to return to English streaming.
+
+Recognition runs on growing audio windows. Pauses help separate speakers.
+Short replies, product names and languages mixed within a sentence can be
+misrecognised. The original appears alone for uncertain or matching languages
+and for missing translation pairs. Setup prepares the English pair. Other
+directions, such as German to Russian, must already be installed on the Mac.
+No language download starts during a call.
 
 ## How it works
 
@@ -144,6 +158,7 @@ With Xcode 26 on an Apple silicon Mac:
 
 ```
 ./Scripts/check.sh              # tests, purity, release build, portable app — run this
+BILBY_AUDIO_PROBE=1 swift test --filter MultilingualProbe   # synthetic speech, may fetch TDT weights
 ./Scripts/make-app.sh           # ~/Applications/Bilby.app, debug
 ./Scripts/release.sh            # .build/Bilby.dmg: release build, checked, ad-hoc signed
 swift run BilbyPreview --output .build/previews   # every setup scene, both appearances
@@ -171,6 +186,8 @@ says how the code is organised and what a change needs to pass.
 - [Parakeet Unified 0.6B](https://huggingface.co/FluidInference/parakeet-unified-en-0.6b-coreml),
   based on NVIDIA's Parakeet and converted for Core ML by FluidInference.
   CC BY 4.0.
+- [Parakeet TDT 0.6B v3](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml),
+  NVIDIA's multilingual model converted to Core ML by FluidInference. CC BY 4.0.
 - Apple's Translation framework, for translation on device.
 - [dmgbuild](https://github.com/dmgbuild/dmgbuild), for the install window.
 

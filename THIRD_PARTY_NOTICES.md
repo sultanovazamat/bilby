@@ -247,3 +247,11 @@ distribution: <https://huggingface.co/FluidInference/parakeet-unified-en-0.6b-co
 Based on NVIDIA's Parakeet (FastConformer-RNNT) model; Core ML conversion by
 FluidInference. Licensed under Creative Commons Attribution 4.0 International
 (CC BY 4.0): <https://creativecommons.org/licenses/by/4.0/>.
+
+## Parakeet TDT 0.6B v3 (Core ML)
+
+The optional multilingual prototype downloads selected unmodified files
+from [FluidInference's Core ML conversion](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml/tree/7dd20fe6b1797d35f5e3307e8b1732d9a178edfe)
+of [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3).
+The model is licensed under [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/).
+Bilby ships the integrity manifest and downloads the weights separately.
