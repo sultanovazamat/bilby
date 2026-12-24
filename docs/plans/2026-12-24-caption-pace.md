@@ -294,3 +294,99 @@ had no translation gaps. The German to Russian pair remained unavailable.
 signing, runtime and portability checks. All 28 caption and quality
 previews were byte-identical across the two renders. Only the animated
 illustration differed on ten setup screens.
+
+## Starting the multilingual decoder earlier
+
+Keep the first pass at 780 ms. Faster recognition did not reliably
+deliver an earlier stable translation without additional word changes.
+This experiment concerns the opt-in TDT recognizer. The English streaming
+recognizer and the caption bar were unchanged.
+
+### Procedure
+
+A temporary test ran each fixture six times through the warmed on-device
+model. It replayed identical samples at their original rate with the
+first pass set to 780, 720, 700, 700, 720 and 780 ms in sequence.
+Compare each trial with the 780 ms run in the same half. These are two
+runs per setting on a small set of synthetic voices. They cannot establish
+performance on real conversations.
+
+A frame contains 320 samples at 16 kHz, or 20 ms. The trial changed only
+the first window and the early step in `SpeechWindow`. After each draft,
+use a 22-frame step while the current window is shorter than the rejoin
+time in the table, then return to the usual 21-frame step. Keep the
+one-second step from three seconds onward. A pause may defer any pass
+until the next voiced frame. Silence handling, finalization and the
+12-second limit stay the same.
+
+| First pass | Window sizes in ms on continuous speech | Rejoin at |
+| --- | --- | --- |
+| 780 ms | 780, 1200, 1620, 2040, 2460, 2880, 3300 | Baseline |
+| 720 ms | 720, 1160, 1600, 2040, 2460, 2880, 3300 | 2040 ms |
+| 700 ms | 700, 1140, 1580, 2020, 2460, 2880, 3300 | 2460 ms |
+
+All three schedules produce 15 drafts and a final in 12 seconds of
+uninterrupted input. In the eight-turn dialogue, moving the first pass
+forward added one window per run (35 → 36 including finals). Input to all
+windows totalled 56.24 s at baseline, 56.98 s at 720 ms and 56.38 s at
+700 ms. Overlapping windows count samples repeatedly. These totals do
+not measure power or CPU time. For a 760 ms reply followed by 500 ms of
+silence, the two early settings scheduled a draft and a final. The usual
+schedule needed only the final.
+
+### Paired results
+
+Times below are medians of per-turn differences in milliseconds. A
+negative value means earlier. The source event is the first nonempty
+original delivered by the session. The stable opening is the first
+two normalized translated words that survive to the final. This does
+not rate the translation of the entire sentence.
+
+| Fixture | First pass | First source | First translation shown | Stable opening | Translation erasures in each run |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Eight dialogue turns | 780 | baseline | baseline | baseline | 13, 13 of 47 |
+| Eight dialogue turns | 720 | −46.5 | +9.5 | +24 | 12, 12 of 47 |
+| Eight dialogue turns | 700 | −92.5 | −30 | −2.5 | 17, 17 of 47 |
+| Four English turns | 780 | baseline | baseline | baseline | 18, 17 of 39 |
+| Four English turns | 720 | −49 | −39.5 | +11 | 19, 22 of 39 |
+| Four English turns | 700 | −90 | −84.5 | −84.5 | 23, 23 of 39 |
+
+In dialogue the 720 ms pass delivered the source earlier in 13 of 16
+comparisons. The translated opening was later in ten. Its first language
+estimate was unresolved twice on the same turn. In the four-turn fixture
+the first source on turn one arrived at 1,260 ms in both 720 ms runs,
+compared with 924 and 894 ms at baseline. A scheduled pass can yield
+no usable text.
+
+The 700 ms pass added three erasures on the dialogue turn about price in
+each run. These are word revisions within that turn. The counter cannot
+identify whether the price itself changed. In all runs the dialogue had
+three final recognition edits in 59 words and the four-turn fixture had
+two in 46 words. Neither English fixture had a translation gap.
+
+Each mixed-language run had four edits in 35 words. All three schedules
+left the short German reply unresolved. The two earlier settings detected
+Russian on the first update of the last turn, where the baseline needed
+more speech. The final language assignments matched across the six runs.
+This Mac had English to Russian installed. German to Russian was unavailable.
+
+The [per-turn data](2026-12-24-tdt-windows.csv) include 108 observations.
+Within a fixture, pair runs 2 and 3 with run 1, then runs 4 and 5 with
+run 6 by turn number. Compute the difference before taking the median.
+A missing time is −1. A dash in a language column means undecided.
+Only the four-turn English fixture has preselected acceptable openings
+for all turns. The dialogue uses agreement with the final translation.
+All timings end at the presentation model and exclude display hardware.
+
+To measure the retained schedule, use the `dialogue`, `tdt` and `1` probes
+in the README separately. The test counts scheduled windows by feeding
+the same 16 kHz fixture to `SpeechWindow` before playback. Counts include
+final windows. No alternate schedule or measurement code ships in Bilby.
+
+After removing the experimental schedules, all three TDT probes and the
+English Unified replay passed. The dialogue, four-turn TDT and mixed runs
+had 35, 26 and 27 windows respectively, matching the baseline. The fresh
+four-turn TDT run had 21 translation erasures versus 18 and 17 in the
+paired runs, illustrating the variability of separate replays.
+`./Scripts/check.sh` passed 265 tests in 32 suites, core purity, release
+build, signature, Hardened Runtime and the isolated launch.

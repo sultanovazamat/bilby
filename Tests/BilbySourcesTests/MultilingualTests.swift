@@ -92,6 +92,51 @@ struct MultilingualTests {
         }
     }
 
+    @Test("the first few passes stay bounded and long speech returns to one decode per second")
+    func decodeSchedule() {
+        var window = SpeechWindow()
+        let voice = [Float](repeating: 0.1, count: 12 * 16_000)
+        let updates = window.append(voice)
+        let drafts = updates.filter { !$0.final }
+        #expect(drafts.count == 15)
+        let later = [2460, 2880] + Array(stride(from: 3300, through: 11_300, by: 1000))
+        #expect(drafts.dropFirst(4).map { $0.samples.count } == later.map { $0 * 16 })
+        #expect(updates.last?.final == true)
+        #expect(window.finish() == nil)
+    }
+
+    @Test("a 760 ms answer takes only its final pass, even across unaligned buffers")
+    func shortAnswer() {
+        var window = SpeechWindow()
+        let voice = [Float](repeating: 0.1, count: 760 * 16)
+        let audio = voice + [Float](repeating: 0, count: 500 * 16)
+        let updates = stride(from: 0, to: audio.count, by: 251).flatMap { start in
+            window.append(Array(audio[start..<min(start + 251, audio.count)]))
+        }
+        #expect(updates.count == 1)
+        #expect(updates.first?.final == true)
+        #expect(updates.first?.samples.count == audio.count)
+        #expect(window.finish() == nil)
+    }
+
+    @Test("a pause across the first deadline waits for speech and never adds a catch-up pass")
+    func quietAcrossFirstPass() {
+        var window = SpeechWindow()
+        let voice = [Float](repeating: 0.1, count: 320)
+        let silence = [Float](repeating: 0, count: 320)
+        for _ in 0..<30 { #expect(window.append(voice).isEmpty) }
+        for _ in 0..<20 { #expect(window.append(silence).isEmpty) }
+        let resumed = window.append(voice)
+        #expect(resumed.count == 1)
+        #expect(resumed.first?.samples.count == 51 * 320)
+        #expect(resumed.first?.final == false)
+        for _ in 0..<19 { #expect(window.append(voice).isEmpty) }
+        let rest = (0..<25).flatMap { _ in window.append(silence) }
+        #expect(rest.count == 1)
+        #expect(rest.first?.final == true)
+        #expect(window.finish() == nil)
+    }
+
     @Test("a brief hesitation stays inside the window, a half-second pause closes it")
     func pauseBoundary() {
         var window = SpeechWindow()

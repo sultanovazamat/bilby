@@ -1,10 +1,10 @@
 @preconcurrency import AVFoundation
 import BilbyCore
-import BilbySources
 import Foundation
 import Testing
 import Translation
 
+@testable import BilbySources
 @testable import BilbyUI
 
 /// Explicit opt-in only. The ordinary suite never fetches weights or invokes
@@ -36,12 +36,18 @@ struct MultilingualProbe {
     private struct Turn {
         let voice: String
         let reference: String
+        var expectedLanguage = "en"
         var acceptedOpenings: [String] = []
         var start = 0
         var end = 0
         var output = ""
         var language: String?
         var firstSourceMS: Int?
+        var firstLanguage: String?
+        var wrongLanguages = 0
+        var sourceWords: [Substring] = []
+        var sourceErased = 0
+        var sourceStableMS: Int?
         var firstMS: Int?
         var finalMS: Int?
         var translatedMS: Int?
@@ -58,6 +64,22 @@ struct MultilingualProbe {
         var blankMS = 0
         var phoneStart: Int?
         var phoneMS = 0
+
+        // Recognition can revise a draft before the bar is free to show it.
+        // Count these revisions separately from visible translation changes.
+        mutating func observeSource(_ next: [Substring], language: Language?, at now: Int) {
+            if firstSourceMS == nil {
+                firstSourceMS = now - start
+                firstLanguage = language?.code
+            }
+            if let language, !language.matches(Language(expectedLanguage)) { wrongLanguages += 1 }
+            let shared = zip(sourceWords, next).prefix(while: ==).count
+            sourceErased += sourceWords.count - shared
+            if sourceWords.prefix(2) != next.prefix(2) {
+                sourceStableMS = next.isEmpty ? nil : now - start
+            }
+            sourceWords = next
+        }
 
         mutating func observeTranslation(_ words: [Substring], at now: Int) {
             observeOpening(words.prefix(2).joined(separator: " "), at: now)
@@ -144,6 +166,21 @@ struct MultilingualProbe {
         #expect(turn.lastingOpeningMS == 300)
         turn.observeOpening("они используют", at: 900)
         #expect(turn.lastingOpeningMS == nil)
+    }
+
+    @Test("an early result can change language or lose its opening before translation")
+    func sourceTiming() {
+        var turn = Turn(voice: "", reference: "", start: 100)
+        turn.observeSource(words("Will"), language: nil, at: 800)
+        turn.observeSource(words("Will it"), language: Language("de"), at: 1220)
+        turn.observeSource(words("Can it start"), language: .english, at: 1640)
+        turn.observeSource(words("Can it stop?"), language: .english, at: 2060)
+        #expect(turn.firstSourceMS == 700)
+        #expect(turn.firstLanguage == nil)
+        #expect(turn.wrongLanguages == 1)
+        #expect(turn.sourceStableMS == 1540)
+        #expect(turn.sourceErased == 3)
+        #expect(turn.firstTranslationMS == nil && turn.erased == 0)
     }
 
     @Test("the wait for the bar starts at draft delivery and stops at first display")
@@ -410,12 +447,12 @@ struct MultilingualProbe {
             ? [
                 release,
                 Turn(
-                    voice: "Anna", reference: "Wir liefern die neue Version am Dienstag.",
+                    voice: "Anna", reference: "Wir liefern die neue Version am Dienstag.", expectedLanguage: "de",
                     acceptedOpenings: ["мы поставляем", "мы доставляем", "мы поставим", "мы выпускаем", "во вторник"]),
-                Turn(voice: "Milena", reference: "Сегодня мы выпускаем новую версию."),
-                Turn(voice: "Anna", reference: "Ja."),
+                Turn(voice: "Milena", reference: "Сегодня мы выпускаем новую версию.", expectedLanguage: "ru"),
+                Turn(voice: "Anna", reference: "Ja.", expectedLanguage: "de"),
                 technical,
-                Turn(voice: "Milena", reference: "Давайте задеплоим новую версию на staging."),
+                Turn(voice: "Milena", reference: "Давайте задеплоим новую версию на staging.", expectedLanguage: "ru"),
             ]
             : [
                 release, technical,
@@ -451,6 +488,15 @@ struct MultilingualProbe {
 
         let audio = samples
         let path: RecognitionPath = Self.mode == "unified" ? .unified : .multilingual
+        if path == .multilingual {
+            // Count actual window lengths on the same 16 kHz samples. Some
+            // speech ends just before a scheduled pass, or pauses across it.
+            var window = SpeechWindow()
+            var passes = window.append(audio)
+            if let tail = window.finish() { passes.append(tail) }
+            let inputSamples = passes.reduce(0) { $0 + $1.samples.count }
+            print("TDT passes=\(passes.count) finals=\(passes.filter(\.final).count) windowSamples=\(inputSamples)")
+        }
         let recognizer = path.make()
         let ready = await recognizer.warmUp { _ in }
         try #require(ready == .ready)
@@ -498,9 +544,9 @@ struct MultilingualProbe {
                 translated.append(id)
                 if let i = owners[id] { turns[i].translatedMS = now - turns[i].end }
             }
-            if case .live(let source, _) = event, !source.isEmpty {
+            if case .live(let source, let language) = event, !source.isEmpty {
                 active = turns.lastIndex(where: { $0.start <= now })
-                if let i = active, turns[i].firstSourceMS == nil { turns[i].firstSourceMS = now - turns[i].start }
+                if let i = active { turns[i].observeSource(words(source), language: language, at: now) }
             }
             if case .draft = event {
                 drafts += 1
@@ -512,7 +558,7 @@ struct MultilingualProbe {
                 active = i
                 owners[line.id] = i
                 lines += 1
-                if turns[i].firstSourceMS == nil { turns[i].firstSourceMS = now - turns[i].start }
+                turns[i].observeSource(words(line.source), language: line.sourceLanguage, at: now)
                 turns[i].output += " " + line.source
                 turns[i].language = line.sourceLanguage?.code
                 turns[i].finalMS = now - turns[i].end
@@ -524,6 +570,8 @@ struct MultilingualProbe {
             let punctuation = turn.output.last?.isPunctuation == true
             print(
                 "turn \(i + 1) language=\(turn.language ?? "-") errors=\(errors(turn))/\(words(turn.reference).count) "
+                    + "firstLanguage=\(turn.firstLanguage ?? "-") wrongLanguages=\(turn.wrongLanguages) "
+                    + "sourceErased=\(turn.sourceErased) sourceStableMS=\(turn.sourceStableMS ?? -1) "
                     + "firstSourceMS=\(turn.firstSourceMS ?? -1) draftWaitMS=\(turn.draftWaitMS ?? -1) "
                     + "firstPairMS=\(turn.firstMS ?? -1) finalLagMS=\(turn.finalMS ?? -1) "
                     + "visibleFinalMS=\(turn.visibleFinalMS ?? -1) lastingOpeningMS=\(turn.lastingOpeningMS ?? -1) "

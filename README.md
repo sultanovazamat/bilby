@@ -177,6 +177,14 @@ machine and run one engine at a time. In the dialogue output, `firstSourceMS`
 and `firstDraftMS` start at speech onset. `draftWaitMS` measures the time
 from the first available draft to the first translation on the bar.
 A value of `-1` means that the event or interval was unavailable.
+The TDT probes also report window counts and the total number of samples
+across overlapping windows. `sourceStableMS` measures when the opening
+of the original (up to two words) last changed across nonempty results.
+`sourceErased` counts replaced words in recognition updates, including
+updates hidden behind an earlier caption. `wrongLanguages` counts source
+events with an incorrect language assignment. An undecided language
+is reported separately as `-`.
+
 [Measurement notes](docs/plans/2026-12-23-caption-quality.md) explain the timings.
 [Dialogue measurements](docs/plans/2026-12-24-caption-pace.md) cover overlapping
 reading time, corrections and the delay of individual words.
