@@ -203,3 +203,94 @@ translated English lines. Five of 15 requests failed. The German to
 Russian pair was unavailable on this Mac. The probe now reports attempts,
 completions, cancellations and failures separately. Subtracting successful
 calls from output events can miscount reuse when a response is superseded.
+
+## Can the next speaker start earlier?
+
+Keep the current handoff. A matching opening followed by a pause still
+exposed words that the final translation replaced. No experimental rule
+from this comparison runs in the app.
+
+### Where the time goes
+
+Run `BILBY_AUDIO_PROBE=dialogue swift test --filter MultilingualProbe` with
+English to Russian installed. The first source is the first nonempty
+recognition event for a turn. A draft is available when the session
+delivers it. Display times sample the presentation model, including timer
+changes. A later draft or a final can be the first translation shown.
+
+| Eight-turn dialogue | Median ms |
+| --- | ---: |
+| Speech onset to first source event | 869 |
+| Speech onset to first available draft | 927 |
+| Speech onset to first translation shown | 1,840 |
+| Speech onset to the first two words that survived to the final | 2,208.5 |
+| First available draft to first translation shown | 914.5 |
+
+The last row takes the median of per-turn waits. Four waits exceeded
+one second. The eighth draft arrived at 941 ms and the bar switched at
+2,512 ms. Part of that wait lets the viewer finish the preceding line.
+The interval from first source to draft was 59 ms at the median and
+includes any wait for a translatable phrase. The screen paint time and
+human comprehension were not measured.
+
+### Paired experiments
+
+A temporary replay compared alternative rules on the same recognition
+and translation events in memory. Each experiment had its own baseline.
+Only an uninterrupted prefix already read on the previous caption could
+bring its deadline forward. The 900 ms minimum still applied.
+
+- Showing three matching words brought turn five forward by 697 ms.
+  The next translation changed two of them. Erasures rose from 13 to 15
+  per 47 final words. Requiring four matching words gave no gain.
+- Ending the previous time slot on an early switch also advanced turn
+  three and exposed three extra words that were replaced. Keeping the
+  original schedule prevented this effect.
+- With the original schedule, a sentence ending in the translation and
+  450 ms of quiet advanced turn two by 128 ms. No other turn improved.
+  Requiring two matching words and 450 ms of quiet gave no gain on the
+  eight turns. Both runs retained 13 erasures per 47 words.
+
+For a stress test, replay each ordered pair of distinct dialogue turns
+with 600, 900 and 1,200 ms gaps. The 168 combinations reuse eight inputs.
+Punctuation alone added 44 word erasures across the combinations.
+Requiring 450 ms without a new update as well yielded two earlier starts,
+both on the same question. These counts do not estimate frequency in calls.
+
+### Independent text cases
+
+Run `BILBY_AUDIO_PROBE=opening swift test --filter MultilingualProbe`.
+This compares a candidate prefix with the final wording outside the app.
+Sixteen additional synthetic English sequences each have three growing
+updates 420 ms apart. Local Apple Translation supplies the Russian text.
+Replay each sequence twice with a final 420 or 900 ms after the third
+source update. Assign every translation 80 ms of virtual latency. The
+previous caption has earned reading credit and stays up until the new
+final translation is ready in the unchanged model.
+
+The candidate offers only the whole words shared by the last two drafts,
+at least two, after 450 ms without a new source update. The shorter pause
+always cancels the offer. With the longer pause the candidate can appear
+at 2,270 ms and the final at 2,720 ms. Compare their normalized words
+with the same erasure counter as the audio probe.
+
+In 32 replays the candidate started early nine times. The first two words
+survived eight times. Two different sequences required one word replacement
+each, giving 2/172 erasures compared with 0/172 for the current handoff.
+The synthetic timing fixes the possible gain at 450 ms. System translation
+wording can vary. These cases now serve as regression data.
+
+The deterministic `lateNegation` test uses an invented translation that
+changes from an open bridge to a closed one. Replaying those events with
+the rejected rule displaced the preceding line at 4,850 ms, before the
+correction arrived. The current model kept the line until the corrected
+pair arrived at 5,300 ms. The synthetic example tests a possible reversal.
+The two measured erasures above do not by themselves establish a change
+in meaning.
+
+All six opt-in probes completed on the same Mac. The English audio runs
+had no translation gaps. The German to Russian pair remained unavailable.
+`./Scripts/check.sh` passed 261 tests in 32 suites and the release build,
+signing, runtime and portability checks. All 28 caption and quality
+previews were byte-identical across the two renders. Only the animated
+illustration differed on ten setup screens.

@@ -1,10 +1,11 @@
 @preconcurrency import AVFoundation
 import BilbyCore
 import BilbySources
-import BilbyUI
 import Foundation
 import Testing
 import Translation
+
+@testable import BilbyUI
 
 /// Explicit opt-in only. The ordinary suite never fetches weights or invokes
 /// a speech synthesiser. Only synthetic audio and aggregate measurements here.
@@ -40,6 +41,7 @@ struct MultilingualProbe {
         var end = 0
         var output = ""
         var language: String?
+        var firstSourceMS: Int?
         var firstMS: Int?
         var finalMS: Int?
         var translatedMS: Int?
@@ -85,6 +87,13 @@ struct MultilingualProbe {
             if shared < wordStarts.count { wordStarts.removeLast(wordStarts.count - shared) }
             wordStarts.append(contentsOf: repeatElement(now - start, count: words.count - wordStarts.count))
             lastWords = words
+        }
+
+        // The first visible translation can be a later draft or the final.
+        // Endpoints without any draft have no measurable draft wait.
+        var draftWaitMS: Int? {
+            guard let firstDraftMS, let firstTranslationMS else { return nil }
+            return firstTranslationMS - firstDraftMS
         }
 
         var finalWaitMS: Int? {
@@ -135,6 +144,19 @@ struct MultilingualProbe {
         #expect(turn.lastingOpeningMS == 300)
         turn.observeOpening("они используют", at: 900)
         #expect(turn.lastingOpeningMS == nil)
+    }
+
+    @Test("the wait for the bar starts at draft delivery and stops at first display")
+    func draftWait() {
+        var turn = Turn(voice: "", reference: "", start: 500)
+        #expect(turn.draftWaitMS == nil)
+        turn.firstDraftMS = 939
+        #expect(turn.draftWaitMS == nil)
+        turn.observeTranslation(words("Первая версия"), at: 3016)
+        turn.observeTranslation(words("Другая версия"), at: 3250)
+        #expect(turn.draftWaitMS == 1577)
+        turn.firstDraftMS = nil
+        #expect(turn.draftWaitMS == nil)
     }
 
     private func synthesize(_ turn: Turn) throws -> [Float] {
@@ -207,13 +229,8 @@ struct MultilingualProbe {
         Int(time.components.seconds) * 1000 + Int(time.components.attoseconds / 1_000_000_000_000_000)
     }
 
-    /// Isolate translation from recognition using timed partials and a
-    /// synthetic 1.4 s endpoint delay. No audio or translation text is logged.
-    @MainActor
-    @Test(.enabled(if: Self.mode == "pause"))
-    func pauseBeforeEndpoint() async throws {
+    private func preparedTranslator(to target: Language) async throws -> AppleTranslator {
         let translator = AppleTranslator()
-        let target = Language("ru")
         // The first availability lookup on this Mac sometimes misses an
         // installed pair. Allow one second for discovery before timing starts.
         let deadline = ContinuousClock.now + .seconds(1)
@@ -224,6 +241,113 @@ struct MultilingualProbe {
             try await Task.sleep(for: .milliseconds(200))
         }
         _ = try await translator.translate("This is a sample", from: .english, to: target)
+        return translator
+    }
+
+    /// Test a possible early opening without enabling it in the app.
+    /// The first three source updates grow 420 ms apart. The endpoint can
+    /// still replace the entire turn, even after a longer pause.
+    @MainActor
+    @Test(.enabled(if: Self.mode == "opening"))
+    func openingBeforeCorrection() async throws {
+        let target = Language("ru")
+        let translator = try await preparedTranslator(to: target)
+        let cases = [
+            ["Can you", "Can you send", "Can you send me the report", "Can you send me the report tomorrow?"],
+            ["How far", "How far is", "How far is the next town", "How far is the next town from here?"],
+            ["Are you", "Are you ready", "Are you ready to board", "Are you ready to board the train?"],
+            ["Will the", "Will the station", "Will the station be open", "Will the station be open on Sunday?"],
+            ["Please leave", "Please leave the", "Please leave the door", "Please leave the door unlocked."],
+            ["We are", "We are going", "We are going to call", "We are going to call off the meeting."],
+            ["I would", "I would like", "I would like you to stay", "I would like you to stay away from the bridge."],
+            ["Do you", "Do you know", "Do you know where to change", "Do you know where to change trains?"],
+            ["We should", "We should order", "We should order fifteen boxes", "We should order fifty boxes."],
+            ["The meeting", "The meeting is", "The meeting is tomorrow", "The meeting is not tomorrow."],
+            ["I can", "I can confirm", "I can confirm that it is", "I can confirm that it is not safe."],
+            ["We need", "We need to", "We need to turn", "We need to turn down the offer."],
+            ["Could you", "Could you bring", "Could you bring the red", "Could you bring the red book instead?"],
+            ["The price", "The price is", "The price is fifteen", "The price is fifty dollars."],
+            ["Is there", "Is there a", "Is there a direct flight", "Is there a direct flight to London?"],
+            ["When will", "When will they", "When will they open", "When will they open the new school?"],
+        ]
+        var previews = 0
+        var stable = 0
+        var erased = 0
+        var finalWords = 0
+        let pauses = [420, 900]
+        let updates = [900, 1320, 1740]
+        let translationMS = 80
+        let lastUpdate = try #require(updates.last)
+        let previewAt = lastUpdate + translationMS + 450
+        for sources in cases {
+            try #require(sources.count == updates.count + 1)
+            var translations: [String] = []
+            for source in sources {
+                translations.append(try await translator.translate(source, from: .english, to: target))
+            }
+            for pause in pauses {
+                let model = CaptionModel()
+                var engine = CaptionEngine()
+                let prior = "Previous sentence for a reader who needs a little more time."
+                model.apply(.live("A previous statement"), at: .zero)
+                model.apply(.draft(prior), at: .zero)
+                let start = Duration.seconds(3)
+                func feed(_ events: [CaptionEvent], at ms: Int) {
+                    for event in events { model.apply(event, at: start + .milliseconds(ms)) }
+                }
+                feed(engine.consume(Utterance("A previous statement", isFinal: true)), at: 0)
+                feed(engine.resolve(0, translation: prior), at: 0)
+
+                // The same virtual latency applies to every response.
+                for (index, time) in updates.enumerated() {
+                    feed(engine.consume(Utterance(sources[index])), at: time)
+                    feed([.draft(translations[index])], at: time + translationMS)
+                }
+                let endpoint = lastUpdate + pause
+                var trial = Turn(voice: "", reference: "")
+                // Only the last two drafts can agree for 450 ms without
+                // another source update. A final cancels a pending preview.
+                if previewAt < endpoint {
+                    model.advance(to: start + .milliseconds(previewAt))
+                    let stillReading = model.pair?.translation == prior
+                    try #require(stillReading, "Expected the previous line at the preview deadline")
+                    let old = translations[1].split(whereSeparator: \.isWhitespace)
+                    let next = translations[2].split(whereSeparator: \.isWhitespace)
+                    let common = zip(old, next).prefix(while: ==).count
+                    if common >= 2 {
+                        let prefix = next.prefix(common).joined(separator: " ")
+                        trial.observeTranslation(words(prefix), at: previewAt)
+                        previews += 1
+                    }
+                }
+                let final = Utterance(sources[3], isFinal: true)
+                feed(engine.consume(final), at: endpoint)
+                let held = model.pair?.translation == prior
+                try #require(held, "Baseline released the preceding line before the final translation")
+                let ready = endpoint + translationMS
+                feed(engine.resolve(1, translation: translations[3]), at: ready)
+                let finished = model.pair?.settled == true && model.pair?.translation == translations[3]
+                try #require(finished, "Baseline missed the final translation")
+                trial.observeTranslation(words(translations[3]), at: ready)
+                if trial.firstTranslationMS == previewAt, trial.since == previewAt { stable += 1 }
+                erased += trial.erased
+                finalWords += trial.lastWords.count
+            }
+        }
+        // Translation wording varies by system version. Report observed
+        // counts without requiring particular words or writing them to logs.
+        print(
+            "opening cases=\(cases.count * pauses.count) previews=\(previews) stable=\(stable) "
+                + "erased=\(erased)/\(finalWords)")
+    }
+
+    /// Isolate translation from recognition using timed partials and a
+    /// synthetic 1.4 s endpoint delay. No audio or translation text is logged.
+    @MainActor
+    @Test(.enabled(if: Self.mode == "pause"))
+    func pauseBeforeEndpoint() async throws {
+        let target = Language("ru")
+        let translator = try await preparedTranslator(to: target)
         for delay in [120, 240, 320, 480] {
             let input = AsyncStream<Utterance>.makeStream()
             let session = CaptionSession(translator: translator, target: target)
@@ -376,6 +500,7 @@ struct MultilingualProbe {
             }
             if case .live(let source, _) = event, !source.isEmpty {
                 active = turns.lastIndex(where: { $0.start <= now })
+                if let i = active, turns[i].firstSourceMS == nil { turns[i].firstSourceMS = now - turns[i].start }
             }
             if case .draft = event {
                 drafts += 1
@@ -387,6 +512,7 @@ struct MultilingualProbe {
                 active = i
                 owners[line.id] = i
                 lines += 1
+                if turns[i].firstSourceMS == nil { turns[i].firstSourceMS = now - turns[i].start }
                 turns[i].output += " " + line.source
                 turns[i].language = line.sourceLanguage?.code
                 turns[i].finalMS = now - turns[i].end
@@ -398,6 +524,7 @@ struct MultilingualProbe {
             let punctuation = turn.output.last?.isPunctuation == true
             print(
                 "turn \(i + 1) language=\(turn.language ?? "-") errors=\(errors(turn))/\(words(turn.reference).count) "
+                    + "firstSourceMS=\(turn.firstSourceMS ?? -1) draftWaitMS=\(turn.draftWaitMS ?? -1) "
                     + "firstPairMS=\(turn.firstMS ?? -1) finalLagMS=\(turn.finalMS ?? -1) "
                     + "visibleFinalMS=\(turn.visibleFinalMS ?? -1) lastingOpeningMS=\(turn.lastingOpeningMS ?? -1) "
                     + "firstTranslationMS=\(turn.firstTranslationMS ?? -1) erased=\(turn.erased)/\(turn.lastWords.count) "
@@ -422,6 +549,7 @@ struct MultilingualProbe {
             #expect(turns.allSatisfy { $0.language == "en" && $0.visibleFinalMS != nil })
             #expect(turns.allSatisfy { $0.firstTranslationMS != nil && ($0.finalWaitMS ?? -1) >= 0 })
             for turn in turns {
+                if let source = turn.firstSourceMS, let shown = turn.firstMS { #expect(shown >= source) }
                 if let draft = turn.firstDraftMS, let shown = turn.firstTranslationMS { #expect(shown >= draft) }
             }
         }

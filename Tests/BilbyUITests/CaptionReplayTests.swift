@@ -157,4 +157,39 @@ struct CaptionReplayTests {
         #expect(samples.last?.text == "Пятьдесят человек здесь.")
         #expect(erased(samples) == 3)
     }
+
+    @Test("a shared opening can reverse after a pause while the previous sentence is still readable")
+    func lateNegation() throws {
+        let model = CaptionModel()
+        var engine = CaptionEngine()
+        let previous = "Последний поезд отправляется через двадцать минут."
+        let original = "The last train leaves in twenty minutes"
+        model.apply(.live(original), at: .zero)
+        model.apply(.draft(previous), at: .zero)
+        model.advance(to: .seconds(1))
+        for event in engine.consume(Utterance(original + ".", isFinal: true)) {
+            model.apply(event, at: .seconds(3))
+        }
+        model.apply(.translated(0, previous), at: .seconds(3))
+        let held = try #require(model.pair)
+        #expect(held.settled && held.translation == previous)
+
+        // The first sentence has earned reading credit. Even a long pause
+        // after two matching openings does not confirm the next assertion.
+        model.apply(.live("The bridge is open"), at: .milliseconds(3900))
+        model.apply(.draft("Мост открыт"), at: .milliseconds(3980))
+        model.apply(.live("The bridge is open to traffic"), at: .milliseconds(4320))
+        model.apply(.draft("Мост открыт для движения"), at: .milliseconds(4400))
+        model.advance(to: .milliseconds(4850))
+        #expect(model.pair == held)
+        let final = "The bridge is not open to traffic."
+        for event in engine.consume(Utterance(final, isFinal: true)) {
+            model.apply(event, at: .milliseconds(5220))
+        }
+        #expect(model.pair == held)
+        let corrected = "Мост закрыт для движения."
+        model.apply(.translated(1, corrected), at: .milliseconds(5300))
+        #expect(model.pair == .init(source: final, translation: corrected, settled: true))
+        #expect(model.lines.map(\.translation) == [previous, corrected])
+    }
 }
