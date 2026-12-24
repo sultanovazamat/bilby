@@ -1,6 +1,7 @@
 import AVFoundation
 import BilbyCore
 import Testing
+import Translation
 
 @testable import BilbySources
 
@@ -165,10 +166,92 @@ struct MultilingualTests {
         }
     }
 
+    @Test("only the measured English to Russian pair can prefer the installed low latency model")
+    func translationStrategy() async throws {
+        let translator = AppleTranslator(installed: { _, _, _ in true })
+        let ru = Language("ru")
+        let chosen = try await translator.strategy(from: .english, to: ru)
+        #if compiler(>=6.3)
+        if #available(macOS 26.4, *) {
+            #expect(chosen == .lowLatency)
+        } else {
+            #expect(chosen == .standard)
+        }
+        #else
+        #expect(chosen == .standard)
+        #endif
+        for (source, target) in [(Language("de"), ru), (.english, Language("de")), (Language("en-US"), ru)] {
+            let other = try await translator.strategy(from: source, to: target)
+            #expect(other == .standard)
+        }
+    }
+
+    @Test("a missing fast model preserves the installed system translation path")
+    func translationFallback() async throws {
+        let translator = AppleTranslator(installed: { _, _, strategy in strategy == .standard })
+        let chosen = try await translator.strategy(from: .english, to: Language("ru"))
+        #expect(chosen == .standard)
+    }
+
+    #if compiler(>=6.3)
+    @Test("an installed fast pair can disappear between discovery and translation")
+    func missingAfterDiscovery() async throws {
+        guard #available(macOS 26.4, *) else { return }
+        let translator = AppleTranslator { _, _, _ in true }
+        let result = try await translator.withInstalledStrategy(from: .english, to: Language("ru")) { strategy in
+            if strategy == .lowLatency { throw TranslationError.notInstalled }
+            return "standard"
+        }
+        #expect(result == "standard")
+
+        let unavailable = AppleTranslator { _, _, strategy in strategy == .lowLatency }
+        await #expect(throws: AppleTranslator.Failure.self) {
+            try await unavailable.withInstalledStrategy(from: .english, to: Language("ru")) { strategy in
+                #expect(strategy == .lowLatency)
+                throw TranslationError.notInstalled
+            }
+        }
+        await #expect(throws: TranslationError.self) {
+            try await translator.withInstalledStrategy(from: .english, to: Language("ru")) { strategy in
+                #expect(strategy == .lowLatency)
+                throw TranslationError.internalError
+            }
+        }
+    }
+
+    @Test("stopping during the fast model check prevents a fallback lookup")
+    func stopDuringModelCheck() async {
+        guard #available(macOS 26.4, *) else { return }
+        let translator = AppleTranslator { _, _, strategy in
+            #expect(strategy == .lowLatency)
+            withUnsafeCurrentTask { $0?.cancel() }
+            return false
+        }
+        let lookup = Task { try await translator.strategy(from: .english, to: Language("ru")) }
+        await #expect(throws: CancellationError.self) { try await lookup.value }
+    }
+
+    @Test("a cancellation during fallback discovery cannot start a second translation")
+    func stopBeforeRetry() async {
+        guard #available(macOS 26.4, *) else { return }
+        let translator = AppleTranslator { _, _, strategy in
+            if strategy == .standard { withUnsafeCurrentTask { $0?.cancel() } }
+            return true
+        }
+        let request = Task {
+            try await translator.withInstalledStrategy(from: .english, to: Language("ru")) { strategy in
+                #expect(strategy == .lowLatency)
+                throw TranslationError.notInstalled
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await request.value }
+    }
+    #endif
+
     @Test("a missing pair never opens an Apple session and the stream keeps all originals")
     func missingPair() async {
         let recognizer: any AudioTranscribing = FakeRecognizer()
-        let translator = AppleTranslator(installed: { _, _ in false })
+        let translator = AppleTranslator(installed: { _, _, _ in false })
         let session = CaptionSession(translator: translator, target: Language("ru"))
         let inputs = recognizer.utterances { AsyncStream { $0.finish() } }
         var originals: [Line] = []
