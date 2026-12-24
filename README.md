@@ -188,6 +188,10 @@ is reported separately as `-`.
 [Measurement notes](docs/plans/2026-12-23-caption-quality.md) explain the timings.
 [Dialogue measurements](docs/plans/2026-12-24-caption-pace.md) cover overlapping
 reading time, corrections and the delay of individual words.
+[Translation measurements](docs/plans/2026-12-24-translation-context.md) compare
+Apple strategies, previous-line context and a separate local model on synthetic
+English input. Run `BILBY_CONTEXT_PROBE=apple swift test --filter ContextProbe`
+with the English to Russian pair installed. The app has no MLX dependency.
 
 `check.sh` builds in release on purpose: strict concurrency finds races under
 whole-module optimisation that the debug build accepts.

@@ -33,7 +33,7 @@ struct MultilingualProbe {
         }
     }
 
-    private struct Turn {
+    struct Turn {
         let voice: String
         let reference: String
         var expectedLanguage = "en"
@@ -56,6 +56,7 @@ struct MultilingualProbe {
         var since: Int?
         var firstTranslationMS: Int?
         var firstDraftMS: Int?
+        var draftCount = 0
         var lastWords: [Substring] = []
         var wordStarts: [Int] = []
         var erased = 0
