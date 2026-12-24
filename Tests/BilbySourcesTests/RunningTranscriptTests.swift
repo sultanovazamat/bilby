@@ -5,6 +5,30 @@ import Testing
 
 @Suite("Running transcript")
 struct RunningTranscriptTests {
+    @Test("a provisional numeric stop can grow into a version number before a real boundary")
+    func numericStop() {
+        let running = RunningTranscript()
+        for whole in ["Use version 2.", "Use version 2.7", "Use version 2.7.1."] {
+            #expect(running.updates(whole, at: .zero) == [Utterance(whole)])
+            #expect(!running.isAtBoundary)
+        }
+        #expect(
+            running.updates("Use version 2.7.1. 5 people", at: .zero) == [
+                Utterance("Use version 2.7.1.", isFinal: true), Utterance("5 people"),
+            ])
+        #expect(running.finish() == "5 people")
+    }
+
+    @Test("an endpoint releases a short numeric answer once, including a trailing space")
+    func shortNumber() {
+        let running = RunningTranscript()
+        _ = running.updates("Gate 3.", at: .zero)
+        #expect(running.close(fewest: 3) == "Gate 3.")
+        #expect(running.finish() == "")
+        #expect(running.updates("Gate 3. Gate 4. ", at: .zero) == [Utterance("Gate 4.", isFinal: true)])
+        #expect(running.finish() == "")
+    }
+
     @Test("identical adjacent sentences and their shared opening survive the streaming handoff")
     func repeatedOpening() {
         let running = RunningTranscript()

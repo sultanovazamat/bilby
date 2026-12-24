@@ -10,7 +10,15 @@ import Foundation
 /// times a second, and a reworded early word makes it decide the text is new
 /// and replay every sentence since the meeting began.
 final class RunningTranscript: @unchecked Sendable {
-    private static let terminators = ClauseBuffer.Policy().terminators
+    private static let policy = ClauseBuffer.Policy()
+
+    struct Observation {
+        let finished: String?
+        let remainder: Substring
+        let stop: String.Index?
+
+        var tail: String { remainder.trimmingCharacters(in: .whitespaces) }
+    }
 
     private let lock = NSLock()
     /// The part of the transcript already passed on, up to and including the
@@ -22,12 +30,14 @@ final class RunningTranscript: @unchecked Sendable {
     /// The next observation drops everything through its last stop. End
     /// that prefix explicitly so even a verbatim repetition starts fresh.
     func updates(_ whole: String, at time: Duration) -> [Utterance] {
-        let tail = observe(whole, pause: nil).tail
-        guard !tail.isEmpty else { return [] }
-        guard let stop = tail.lastIndex(where: { Self.terminators.contains($0) }) else {
-            return [Utterance(tail, at: time)]
+        let observation = observe(whole, pause: nil)
+        guard let stop = observation.stop else {
+            let tail = observation.tail
+            return tail.isEmpty ? [] : [Utterance(tail, at: time)]
         }
-        var events = [Utterance(String(tail[...stop]), isFinal: true, at: time)]
+        let tail = observation.remainder
+        let closed = tail[...stop].trimmingCharacters(in: .whitespaces)
+        var events = [Utterance(closed, isFinal: true, at: time)]
         let open = tail[tail.index(after: stop)...].trimmingCharacters(in: .whitespaces)
         if !open.isEmpty { events.append(Utterance(open, at: time)) }
         return events
@@ -63,7 +73,11 @@ final class RunningTranscript: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let remainder = rest(of: latest).trimmingCharacters(in: .whitespaces)
-        guard remainder.split(whereSeparator: \.isWhitespace).count >= fewest else { return nil }
+        // A stop deferred after a digit is conclusive at a speech endpoint,
+        // including in short answers such as "Gate 3.".
+        guard remainder.last == "." || remainder.split(whereSeparator: \.isWhitespace).count >= fewest else {
+            return nil
+        }
         closed = latest
         return remainder
     }
@@ -81,7 +95,7 @@ final class RunningTranscript: @unchecked Sendable {
     /// Reports what is new, and — when `pause` is given — the thought that a
     /// silence has just ended. Engines that emit punctuation pass `nil`:
     /// their full stops are a better boundary than any timing guess.
-    func observe(_ whole: String, pause: Duration?) -> (finished: String?, tail: String) {
+    func observe(_ whole: String, pause: Duration?) -> Observation {
         lock.lock()
         defer { lock.unlock() }
 
@@ -105,10 +119,11 @@ final class RunningTranscript: @unchecked Sendable {
         let remainder = rest(of: whole)
         // Everything up to the last finished sentence is the core's business
         // now, not ours.
-        if let end = remainder.lastIndex(where: { Self.terminators.contains($0) }) {
+        let stop = remainder.indices.last { Self.policy.isTerminator(in: remainder, at: $0, isFinal: false) }
+        if let end = stop {
             closed = String(whole[..<remainder.index(after: end)])
         }
-        return (finished, remainder.trimmingCharacters(in: .whitespaces))
+        return Observation(finished: finished, remainder: remainder, stop: stop)
     }
 
     /// What has not been passed on yet. A transcript that no longer starts

@@ -57,11 +57,60 @@ struct CaptionSessionTests {
 
     private actor RecordingTranslator: Translating {
         private(set) var inputs: [String] = []
+        let failFirst: Bool
+
+        init(failFirst: Bool = false) { self.failFirst = failFirst }
 
         func translate(_ text: String, from source: Language, to language: Language) async throws -> String {
             inputs.append(text)
+            if failFirst && inputs.count == 1 { throw EchoTranslator.Failed() }
             return try await EchoTranslator().translate(text, from: source, to: language)
         }
+    }
+
+    @Test("a matching endpoint can settle from the complete draft exactly once")
+    func matchingEndpoint() async {
+        let recorder = RecordingTranslator()
+        let session = CaptionSession(translator: recorder, target: Language("ru"))
+        let text = "Please keep the entire ending"
+        let final = Utterance(text, isFinal: true)
+        var translations: [CaptionEvent] = []
+        for await event in session.events(from: stream([Utterance(text), Utterance(text), final, final])) {
+            if case .translated = event { translations.append(event) }
+        }
+        #expect(await recorder.inputs == [text, text])
+        #expect(translations == [.translated(0, "[ru] " + text), .translated(1, "[ru] " + text)])
+    }
+
+    @Test("a changed, interrupted, differently encoded or failed draft cannot satisfy a final")
+    func invalidatedDraft() async throws {
+        let text = "The café"
+        let final = Utterance(text, isFinal: true)
+        for (sequence, failFirst) in [
+            ([Utterance(text), Utterance(text + ".", isFinal: true)], false),
+            ([Utterance(text), Utterance(text + " opens"), final], false),
+            ([Utterance(text), Utterance(""), final], false),
+            ([Utterance(text, sourceLanguage: Language("de")), final], false),
+            ([Utterance("The cafe\u{301}"), final], false),
+            ([Utterance(text), final], true),
+        ] {
+            let recorder = RecordingTranslator(failFirst: failFirst)
+            let session = CaptionSession(translator: recorder, target: Language("ru"), draftInterval: .seconds(10))
+            var last: CaptionEvent?
+            for await event in session.events(from: stream(sequence)) { last = event }
+            #expect(await recorder.inputs.count == 2)
+            let expected = try #require(sequence.last?.text)
+            #expect(last == .translated(0, "[ru] " + expected))
+        }
+    }
+
+    @Test("a numeric continuation bypasses throttling even if its separator arrived first")
+    func decimalDuringThrottle() async {
+        let recorder = RecordingTranslator()
+        let session = CaptionSession(translator: recorder, target: Language("ru"), draftInterval: .seconds(10))
+        let texts = ["Use version 3.", "Use version 3.5", "Use version 3.5.1"]
+        for await _ in session.events(from: stream(texts.map { Utterance($0) })) {}
+        #expect(await recorder.inputs == texts)
     }
 
     @Test("a correction replaces an invalidated draft even while extensions are throttled")

@@ -8,6 +8,60 @@ import Testing
 @MainActor
 @Suite("Caption replay")
 struct CaptionReplayTests {
+    @Test("a last-word correction reaches the bar immediately during a handoff")
+    func lastWordEdit() {
+        var draft = DraftPresentation()
+        let revised = "Отправляемся с платформы номер пять"
+        draft.update(
+            revised, source: "We leave from platform number five", at: .zero,
+            replacing: "Отправляемся с платформы номер три")
+        #expect(draft.visible == revised)
+        #expect(draft.revealAt == nil)
+    }
+
+    @Test("a correction with the same surrounding words is readable in full even if its length changes")
+    func anchoredEdit() {
+        var draft = DraftPresentation()
+        let revision = "Нам нужно двадцать пять мест"
+        draft.update(
+            revision, source: "We need to reserve twenty five seats", at: .zero,
+            replacing: "Нам нужно пятнадцать мест")
+        #expect(draft.visible == revision)
+        #expect(draft.revealAt == nil)
+    }
+
+    @Test("a rephrased translation cannot inherit positions based on word count alone")
+    func rewrittenDraft() {
+        var draft = DraftPresentation()
+        draft.update(
+            "Никогда не обновляйте сервер ночью", source: "Never update the server at night", at: .zero,
+            replacing: "Мы будем обновлять сервер завтра")
+        #expect(draft.visible == "Никогда не")
+        draft.advance(to: .milliseconds(450))
+        #expect(draft.visible == "Никогда не обновляйте сервер ночью")
+    }
+
+    @Test("only a three-word ending after an agreed opening gets one extra update")
+    func delayedEnding() {
+        var draft = DraftPresentation()
+        let source = "The last train leaves the central station"
+        let text = "Последний поезд отправляется с вокзала"
+        var first = DraftPresentation()
+        first.update(text, source: source, at: .zero)
+        first.advance(to: .milliseconds(450))
+        #expect(first.visible == text)
+        draft.update("Последний поезд", source: "The last train", at: .zero)
+        draft.update(text, source: source, at: .zero)
+        #expect(draft.visible == "Последний поезд")
+        draft.advance(to: .milliseconds(899))
+        #expect(draft.visible == "Последний поезд")
+        var confirmed = draft
+        confirmed.update(text, source: source, at: .milliseconds(899))
+        #expect(confirmed.visible == text)
+        draft.advance(to: .milliseconds(900))
+        #expect(draft.visible == text)
+    }
+
     @Test("the unconfirmed end of a growing clause does not displace the agreed prefix")
     func changingTail() {
         var presentation = DraftPresentation()

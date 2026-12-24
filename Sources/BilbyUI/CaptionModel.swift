@@ -46,7 +46,9 @@ public final class CaptionModel {
     private var handoff: (pair: Pair, until: Duration, lineID: Line.ID?)?
     private var held: Pair?
     private var holdUntil: Duration?
+    private var nextFinalAt: Duration?
     private var waiting: [Pair] = []
+    @ObservationIgnored private var reading = ReadingTime()
     @ObservationIgnored private let start = ContinuousClock.now
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored public var onTimedChange: (() -> Void)?
@@ -59,9 +61,11 @@ public final class CaptionModel {
         currentID = nil
         settledThrough = keepingHistory ? latest?.id : nil
         handoff = nil
+        reading = ReadingTime()
         held = nil
         waiting.removeAll()
         holdUntil = nil
+        nextFinalAt = nil
         live = ""
         liveLanguage = nil
         if !keepingHistory { lines = [] }
@@ -73,7 +77,12 @@ public final class CaptionModel {
     public var latest: Line? { lines.last }
 
     public var pair: Pair? {
-        if let held { return held }
+        if let held {
+            // A ready final can start early. Keep its regular place in the
+            // queue so this never brings an unstable draft forward as well.
+            if nextFinalAt == nil, let next = waiting.first { return next }
+            return held
+        }
         if let handoff { return handoff.pair }
         if !live.isEmpty, !draft.isEmpty || currentID == nil || currentID == settledThrough {
             return Pair(source: live, translation: draft.isEmpty ? nil : draft, settled: false)
@@ -94,6 +103,7 @@ public final class CaptionModel {
     /// Deterministic replay uses the supplied timeline without a wall-clock timer.
     public func apply(_ event: CaptionEvent, at now: Duration) {
         advance(to: now)
+        defer { observeDraft(at: now) }
         switch event {
         case .live(let text, let language):
             let basis = draftSource.isEmpty ? live : draftSource
@@ -133,9 +143,12 @@ public final class CaptionModel {
             }
         case .draft(let text, let language):
             guard !live.isEmpty, liveLanguage == language else { return }
+            // A same-turn correction may still have visible context
+            // even though the invalidated draft was cleared.
+            let replacing = handoff?.lineID == nil ? handoff?.pair.translation : nil
             handoff = nil
             draftSource = live
-            presentation.update(text, source: live, at: now)
+            presentation.update(text, source: live, at: now, replacing: replacing)
         }
     }
 
@@ -169,7 +182,7 @@ public final class CaptionModel {
         // Preserve a three-sentence burst. Beyond that, keep the next
         // sentence and the newest one. History retains every final.
         if held == nil {
-            hold(pair, at: now)
+            hold(pair, at: now, creditDraft: id == currentID)
         } else {
             if waiting.count == 2 { waiting.removeLast() }
             waiting.append(pair)
@@ -179,19 +192,31 @@ public final class CaptionModel {
         }
     }
 
-    private func hold(_ pair: Pair, at now: Duration) {
+    private func hold(_ pair: Pair, at now: Duration, creditDraft: Bool = false) {
         held = pair
-        let characters = (pair.translation ?? pair.source).count
-        let duration = waiting.isEmpty ? min(3000, max(900, characters * 50)) : 900
-        holdUntil = now + .milliseconds(duration)
+        let duration = waiting.isEmpty ? ReadingTime.duration(for: pair.translation ?? pair.source) : .milliseconds(900)
+        holdUntil = now + duration
+        if creditDraft, let translation = pair.translation {
+            nextFinalAt = now + reading.remaining(for: translation, at: now)
+        } else {
+            nextFinalAt = holdUntil
+        }
+    }
+
+    private func observeDraft(at now: Duration) {
+        let shown = pair
+        reading.observe(shown?.settled == false ? shown?.translation : nil, at: now)
     }
 
     func advance(to now: Duration) {
+        defer { observeDraft(at: now) }
         presentation.advance(to: now)
         if let handoff, now >= handoff.until { self.handoff = nil }
+        if let nextFinalAt, now >= nextFinalAt { self.nextFinalAt = nil }
         if let holdUntil, now >= holdUntil {
             held = nil
             self.holdUntil = nil
+            nextFinalAt = nil
             if !waiting.isEmpty {
                 hold(waiting.removeFirst(), at: now)
             }
@@ -200,7 +225,10 @@ public final class CaptionModel {
 
     private func schedule() {
         timer?.cancel()
-        guard let deadline = [holdUntil, presentation.revealAt, handoff?.until].compactMap({ $0 }).min() else { return }
+        let early = waiting.isEmpty ? nil : nextFinalAt
+        guard let deadline = [holdUntil, early, presentation.revealAt, handoff?.until].compactMap({ $0 }).min() else {
+            return
+        }
         let instant = start + deadline
         timer = Task { [weak self] in
             do { try await Task.sleep(until: instant, clock: .continuous) } catch { return }

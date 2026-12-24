@@ -4,6 +4,34 @@ import Testing
 
 @Suite("ClauseBuffer")
 struct ClauseBufferTests {
+    @Test("a decimal or version stays in one clause even when a digit arrives after the dot")
+    func numericPeriods() {
+        let text = "We need 3.5 litres. Use version 2.7.1."
+        let expected = ["We need 3.5 litres.", "Use version 2.7.1."]
+        #expect(clauses([Utterance(text, isFinal: true)]) == [expected])
+        #expect(
+            clauses([Utterance("We need 3."), Utterance("We need 3.5"), Utterance(text, isFinal: true)])
+                == [[], [], expected])
+        #expect(clauses([Utterance("Gate 3. 5 people left.")]) == [["Gate 3.", "5 people left."]])
+    }
+
+    @Test("a late revision skips the closed sentence, including any decimal points")
+    func revisedDecimal() {
+        let updates = [
+            Utterance("The total is 3.5 dollars."),
+            Utterance("The total is 3.6 dollars. Next item.", isFinal: true),
+        ]
+        #expect(clauses(updates) == [["The total is 3.5 dollars."], ["Next item."]])
+    }
+
+    @Test("a safety cut cannot split a time or a thousands group")
+    func numericSoftBreaks() {
+        var policy = ClauseBuffer.Policy()
+        policy.maxWords = 4
+        let updates = [Utterance("At 12:30 bring 1,500 tickets")]
+        #expect(clauses(updates, policy: policy) == [["At 12:30 bring 1,500"]])
+    }
+
     @Test("a revision behind a forced cut cannot replay the closed words")
     func revisedBehindCut() {
         var buffer = ClauseBuffer(policy: Self.shortPolicy)

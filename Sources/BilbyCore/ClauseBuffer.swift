@@ -7,7 +7,7 @@
 public struct ClauseBuffer: Sendable {
 
     public struct Policy: Sendable {
-        /// Always cut here.
+        /// Cut here unless the punctuation belongs to a number.
         public var terminators: Set<Character> = [".", "!", "?", "…"]
         /// Cut here only once the clause is already long.
         public var softBreaks: Set<Character> = [",", ";", ":", "—"]
@@ -18,6 +18,20 @@ public struct ClauseBuffer: Sendable {
         public var maxWords: Int = 25
 
         public init() {}
+
+        /// A trailing "3." can still grow into "3.5" on the next decode.
+        /// Whitespace, a following word or an endpoint resolves the ambiguity.
+        public func isTerminator(in text: Substring, at index: String.Index, isFinal: Bool) -> Bool {
+            terminators.contains(text[index]) && !isNumericSeparator(in: text, at: index, isFinal: isFinal)
+        }
+
+        fileprivate func isNumericSeparator(in text: Substring, at index: String.Index, isFinal: Bool) -> Bool {
+            guard text[index] == "." || text[index] == "," || text[index] == ":",
+                index > text.startIndex, text[text.index(before: index)].isNumber
+            else { return false }
+            let next = text.index(after: index)
+            return next == text.endIndex ? !isFinal : text[next].isNumber
+        }
     }
 
     private let policy: Policy
@@ -43,12 +57,17 @@ public struct ClauseBuffer: Sendable {
             let end = words.count > limit ? words[limit - 1].endIndex : rest.endIndex
             let window = rest[..<end]
             let cut: Substring.Index
-            if let stop = window.firstIndex(where: { policy.terminators.contains($0) }) {
+            if let stop = window.indices.first(where: {
+                policy.isTerminator(in: rest, at: $0, isFinal: utterance.isFinal)
+            }) {
                 cut = window.index(after: stop)
             } else if utterance.isFinal && end == rest.endIndex {
                 cut = end
             } else if words.count >= limit,
-                let soft = window.lastIndex(where: { policy.softBreaks.contains($0) })
+                let soft = window.indices.last(where: {
+                    policy.softBreaks.contains(rest[$0])
+                        && !policy.isNumericSeparator(in: rest, at: $0, isFinal: utterance.isFinal)
+                })
             {
                 cut = window.index(after: soft)
             } else if end < rest.endIndex {
@@ -80,7 +99,9 @@ public struct ClauseBuffer: Sendable {
         // inside the following sentence.
         if let last = shown.last, zip(text, shown).prefix(while: ==).count * 2 >= shown.count {
             if policy.terminators.contains(last) {
-                if utterance.isFinal, let stop = text.firstIndex(where: { policy.terminators.contains($0) }) {
+                if utterance.isFinal,
+                    let stop = text.indices.first(where: { policy.isTerminator(in: text, at: $0, isFinal: true) })
+                {
                     return text[text.index(after: stop)...]
                 }
             } else {

@@ -161,6 +161,7 @@ With Xcode 26 on an Apple silicon Mac:
 BILBY_AUDIO_PROBE=1 swift test --filter MultilingualProbe        # six turns across three languages
 BILBY_AUDIO_PROBE=unified swift test --filter MultilingualProbe  # four English turns
 BILBY_AUDIO_PROBE=tdt swift test --filter MultilingualProbe      # same English turns with TDT
+BILBY_AUDIO_PROBE=dialogue swift test --filter MultilingualProbe # eight TDT turns with short gaps
 ./Scripts/make-app.sh           # ~/Applications/Bilby.app, debug
 ./Scripts/release.sh            # .build/Bilby.dmg: release build, checked, ad-hoc signed
 swift run BilbyPreview --output .build/previews   # every setup scene, both appearances
@@ -168,9 +169,11 @@ swift run BilbyPreview --repo-assets --output docs/assets   # README images and 
 ```
 
 The audio probes use synthetic speech and may download the selected speech
-model on first use. For the two English runs, install English to Russian
+model on first use. For the English runs, install English to Russian
 translation first. Use the same machine and run one engine at a time.
 [Measurement notes](docs/plans/2026-12-23-caption-quality.md) explain the timings.
+[Dialogue measurements](docs/plans/2026-12-24-caption-pace.md) cover overlapping
+reading time, corrections and the delay of individual words.
 
 `check.sh` builds in release on purpose: strict concurrency finds races under
 whole-module optimisation that the debug build accepts.

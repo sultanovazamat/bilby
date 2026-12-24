@@ -44,20 +44,34 @@ public struct CaptionSession: Sendable {
             var lastDraft = ""
             var lastLanguage: Language?
             var lastDraftAt: ContinuousClock.Instant?
+            var draftTranslation: String?
 
             for await utterance in utterances {
                 guard !Task.isCancelled, !cancellation.isCancelled else { break }
                 pulse.heard()
                 let events = engine.consume(utterance)
                 let draft = engine.draftable
+                for event in events { continuation.yield(event) }
+
+                // An endpoint can repeat the exact input already translated.
+                // The full response belongs only to this uninterrupted draft.
+                // A punctuation change or even a throttled edit invalidates it.
+                if let draftTranslation, utterance.isFinal, events.count == 1,
+                    case .line(let line) = events[0], line.sourceLanguage == lastLanguage,
+                    line.source.utf8.elementsEqual(lastDraft.utf8)
+                {
+                    for event in engine.resolve(line.id, translation: draftTranslation) { continuation.yield(event) }
+                }
                 if utterance.isFinal || engine.nextPending != nil || draft == nil
                     || lastLanguage != utterance.sourceLanguage
                 {
                     lastDraft = ""
                     lastDraftAt = nil
+                    draftTranslation = nil
+                } else if let draft, !draft.utf8.elementsEqual(lastDraft.utf8) {
+                    draftTranslation = nil
                 }
                 lastLanguage = utterance.sourceLanguage
-                for event in events { continuation.yield(event) }
 
                 while let line = engine.nextPending {
                     guard let source = line.sourceLanguage, !source.matches(target) else {
@@ -88,6 +102,7 @@ public struct CaptionSession: Sendable {
                     guard !Task.isCancelled else { break }
                     pulse.translated()
                     if let text {
+                        draftTranslation = text
                         continuation.yield(.draft(text, sourceLanguage: source))
                     } else {
                         lastDraft = ""

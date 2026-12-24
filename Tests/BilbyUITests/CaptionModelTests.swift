@@ -6,6 +6,117 @@ import Testing
 @Suite("Caption model")
 @MainActor
 struct CaptionModelTests {
+    @Test("an exposed number at the end of a long draft is corrected as soon as its replacement arrives")
+    func numericHandoff() {
+        let model = CaptionModel()
+        model.apply(.live("We need to reserve fifteen seats"), at: .zero)
+        model.apply(.draft("Нам нужно забронировать пятнадцать мест"), at: .zero)
+        model.advance(to: .milliseconds(900))
+        #expect(model.pair?.translation == "Нам нужно забронировать пятнадцать мест")
+        model.apply(.live("We need to reserve fifty seats"), at: .seconds(1))
+        model.apply(.draft("Нам нужно забронировать пятьдесят мест"), at: .milliseconds(1100))
+        #expect(model.pair?.translation == "Нам нужно забронировать пятьдесят мест")
+    }
+
+    @Test("only a ready final can use reading time earned by the preceding draft")
+    func readingCredit() {
+        var engine = CaptionEngine()
+        let model = CaptionModel()
+        let translated = "The train will leave the station in twenty minutes"
+        for event in engine.consume(Utterance("Der Zug fährt in zwanzig Minuten")) { model.apply(event, at: .zero) }
+        model.apply(.draft(translated), at: .zero)
+        model.advance(to: .milliseconds(900))
+        #expect(model.pair?.translation == translated)
+        for event in engine.consume(Utterance("Der Zug fährt in zwanzig Minuten.", isFinal: true)) {
+            model.apply(event, at: .seconds(3))
+        }
+        model.apply(.translated(0, translated + "."), at: .seconds(3))
+        model.apply(.live("Next turn"), at: .milliseconds(3400))
+        model.apply(.draft("Next draft"), at: .milliseconds(3450))
+        for event in engine.consume(Utterance("Next turn.", isFinal: true)) {
+            model.apply(event, at: .milliseconds(3500))
+        }
+        model.apply(.translated(1, "Next final"), at: .milliseconds(3600))
+        model.advance(to: .milliseconds(3899))
+        #expect(model.pair?.translation == translated + ".")
+        model.advance(to: .milliseconds(3900))
+        #expect(model.pair?.translation == "Next final")
+        #expect(model.pair?.settled == true)
+        model.apply(.live("Third turn"), at: .seconds(4))
+        model.apply(.draft("Third draft"), at: .milliseconds(4100))
+        let originalEnd = Duration.seconds(3) + .milliseconds(50 * (translated.count + 1))
+        model.advance(to: originalEnd)
+        #expect(model.pair?.translation == "Next final")
+        model.advance(to: originalEnd + .milliseconds(900))
+        #expect(model.pair?.translation == "Third draft")
+    }
+
+    @Test("an early draft cannot displace a finished pair even when the opening was already readable")
+    func noEarlyGuess() {
+        var engine = CaptionEngine()
+        let model = CaptionModel()
+        let text = "The train is ready to leave the station."
+        model.apply(.live("Ready now"), at: .zero)
+        model.apply(.draft(text), at: .zero)
+        for event in engine.consume(Utterance("Ready now.", isFinal: true)) { model.apply(event, at: .seconds(2)) }
+        model.apply(.translated(0, text), at: .seconds(2))
+        model.apply(.live("A new question"), at: .milliseconds(2900))
+        model.apply(.draft("First guess"), at: .seconds(3))
+        #expect(model.pair?.translation == text)
+        for event in engine.consume(Utterance("A new question?", isFinal: true)) {
+            model.apply(event, at: .milliseconds(3200))
+        }
+        model.apply(.translated(1, "Last word"), at: .milliseconds(3300))
+        #expect(model.pair?.translation == "Last word")
+        #expect(model.lines.map(\.translation) == [text, "Last word"])
+    }
+
+    @Test("a draft hidden by the previous final cannot earn reading time for the next speaker")
+    func hiddenTranslation() {
+        let model = CaptionModel()
+        var engine = CaptionEngine()
+        let text = "This sentence takes longer than one second to read."
+        for event in engine.consume(Utterance("One.", isFinal: true)) { model.apply(event, at: .zero) }
+        model.apply(.translated(0, text), at: .zero)
+        model.apply(.live("Second speaker"), at: .milliseconds(10))
+        model.apply(.draft(text), at: .milliseconds(20))
+        for event in engine.consume(Utterance("Second speaker.", isFinal: true)) {
+            model.apply(event, at: .seconds(2))
+        }
+        model.apply(.translated(1, text), at: .seconds(2))
+        let firstEnd = ReadingTime.duration(for: text)
+        model.advance(to: firstEnd)
+        for event in engine.consume(Utterance("Third.", isFinal: true)) { model.apply(event, at: firstEnd) }
+        model.apply(.translated(2, "Third"), at: firstEnd)
+        model.advance(to: firstEnd + .seconds(1))
+        #expect(model.pair?.source == "Second speaker.")
+        model.advance(to: firstEnd + firstEnd)
+        #expect(model.pair?.source == "Third.")
+    }
+
+    @Test("a changed suffix gets time for every new character after the unchanged prefix")
+    func revisedReadingTime() {
+        var engine = CaptionEngine()
+        let model = CaptionModel()
+        let prefix = "The new price is"
+        let corrected = prefix + " fifty dollars per ticket."
+        model.apply(.live("Die Preise ändern sich"), at: .zero)
+        model.apply(.draft(prefix + " fifteen dollars per ticket."), at: .zero)
+        for event in engine.consume(Utterance("Die Preise ändern sich.", isFinal: true)) {
+            model.apply(event, at: .seconds(3))
+        }
+        model.apply(.translated(0, corrected), at: .seconds(3))
+        for event in engine.consume(Utterance("New words.", isFinal: true)) {
+            model.apply(event, at: .milliseconds(3100))
+        }
+        model.apply(.translated(1, "Another final"), at: .milliseconds(3200))
+        let deadline = Duration.seconds(3) + .milliseconds(50 * (corrected.count - prefix.count))
+        model.advance(to: deadline - .milliseconds(1))
+        #expect(model.pair?.translation == corrected)
+        model.advance(to: deadline)
+        #expect(model.pair?.translation == "Another final")
+    }
+
     @Test("a correction can start at the first word of a live turn")
     func firstWordCorrection() {
         let model = CaptionModel()
