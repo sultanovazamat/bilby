@@ -1,4 +1,5 @@
 import BilbyCore
+import Foundation
 import Observation
 
 /// What the caption bar and the history panel show. The engine's events are
@@ -32,63 +33,137 @@ public final class CaptionModel {
     public private(set) var lines: [Line] = []
     /// Provisional translation of the sentence being spoken. This one may
     /// change — it is shown differently so the reader knows.
-    public private(set) var draft = ""
-    /// The draft the last committed sentence had when it closed, shown until
-    /// its settled translation lands. Without it the bar went blank for the
-    /// hundred milliseconds between the two.
+    public var draft: String { presentation.visible }
+    private var presentation = DraftPresentation()
+    private var draftSource = ""
     public private(set) var provisional: String?
-    /// Shown while the bar has no words: what Bilby is doing instead.
     public var status: String?
-    /// How large to draw, from the system's caption setting or the menu.
     public var type = CaptionType(scale: 1)
+
+    private var currentID: Line.ID?
+    private var settledThrough: Line.ID?
+    private var held: Pair?
+    private var holdUntil: Duration?
+    private var waiting: Pair?
+    @ObservationIgnored private let start = ContinuousClock.now
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored public var onTimedChange: (() -> Void)?
 
     public init() {}
 
-    /// Clears the bar when a session ends, so stale text does not linger.
-    /// A switch of app or language mid-session keeps the history: the panel
-    /// exists to be read back, and a switch is not a reason to lose it.
     public func clear(keepingHistory: Bool = false) {
+        timer?.cancel()
+        timer = nil
+        currentID = nil
+        settledThrough = keepingHistory ? latest?.id : nil
+        held = nil
+        waiting = nil
+        holdUntil = nil
         live = ""
         if !keepingHistory { lines = [] }
-        draft = ""
+        clearDraft()
         provisional = nil
         status = nil
     }
 
     public var latest: Line? { lines.last }
 
-    /// The pair switches to the sentence being spoken only once that sentence
-    /// has a draft of its own. Until then the finished one stays, so the
-    /// reader gets its settled translation for at least as long as the next
-    /// sentence takes to reach three words.
     public var pair: Pair? {
-        if !live.isEmpty, !draft.isEmpty { return Pair(source: live, translation: draft, settled: false) }
-        if let latest {
+        if let held { return held }
+        if !live.isEmpty, !draft.isEmpty || currentID == nil || currentID == settledThrough {
+            return Pair(source: live, translation: draft.isEmpty ? nil : draft, settled: false)
+        }
+        if let latest, latest.id == currentID {
             return Pair(
                 source: latest.source, translation: latest.translation ?? provisional,
-                settled: latest.translation != nil)
+                settled: latest.id == settledThrough)
         }
-        if !live.isEmpty { return Pair(source: live, translation: nil, settled: false) }
         return nil
     }
 
     public func apply(_ event: CaptionEvent) {
+        apply(event, at: ContinuousClock.now - start)
+        schedule()
+    }
+
+    /// Deterministic replay uses the supplied timeline without a wall-clock timer.
+    public func apply(_ event: CaptionEvent, at now: Duration) {
+        advance(to: now)
         switch event {
         case .live(let text):
+            if !text.hasPrefix(live) {
+                clearDraft()
+            } else if text != live {
+                presentation.supersede()
+            }
             live = text
             if !text.isEmpty { status = nil }
         case .line(let line):
+            status = nil
             lines.append(line)
             if lines.count > Self.historyLimit { lines.removeFirst(lines.count - Self.historyLimit) }
-            // The draft was of the sentence that just closed. Carry it.
-            provisional = draft.isEmpty ? nil : draft
-            draft = ""
+            currentID = line.id
+            let body = line.source.trimmingCharacters(in: .punctuationCharacters)
+            provisional = !draft.isEmpty && (line.source == draftSource || body == draftSource) ? draft : nil
+            live = ""
+            clearDraft()
         case .translated(let id, let text):
-            guard let index = lines.firstIndex(where: { $0.id == id }) else { return }
-            lines[index] = lines[index].translated(text)
-            provisional = nil
+            settle(id, translation: text, at: now)
+        case .unavailable(let id):
+            if let id { settle(id, translation: nil, at: now) } else { clearDraft() }
         case .draft(let text):
-            draft = text
+            guard !live.isEmpty else { return }
+            draftSource = live
+            presentation.update(text, source: live, at: now)
+        }
+    }
+
+    private func clearDraft() {
+        presentation = DraftPresentation()
+        draftSource = ""
+    }
+
+    private func settle(_ id: Line.ID, translation: String?, at now: Duration) {
+        guard currentID != nil, id > (settledThrough ?? -1), let index = lines.lastIndex(where: { $0.id == id }),
+            lines[index].translation == nil
+        else { return }
+        settledThrough = id
+        if let translation { lines[index] = lines[index].translated(translation) }
+        if id == currentID { provisional = nil }
+        let pair = Pair(source: lines[index].source, translation: translation, settled: true)
+        // One waiting final, independent of live drafts. Faster speech
+        // replaces the waiting slot and remains complete in history.
+        if held == nil { hold(pair, at: now) } else { waiting = pair }
+    }
+
+    private func hold(_ pair: Pair, at now: Duration) {
+        held = pair
+        let characters = (pair.translation ?? pair.source).count
+        holdUntil = now + .milliseconds(min(3000, max(900, characters * 50)))
+    }
+
+    func advance(to now: Duration) {
+        presentation.advance(to: now)
+        if let holdUntil, now >= holdUntil {
+            held = nil
+            self.holdUntil = nil
+            if let waiting {
+                self.waiting = nil
+                hold(waiting, at: now)
+            }
+        }
+    }
+
+    private func schedule() {
+        timer?.cancel()
+        guard let deadline = [holdUntil, presentation.revealAt].compactMap({ $0 }).min() else { return }
+        let instant = start + deadline
+        timer = Task { [weak self] in
+            do { try await Task.sleep(until: instant, clock: .continuous) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            advance(to: ContinuousClock.now - start)
+            onTimedChange?()
+            schedule()
         }
     }
 }

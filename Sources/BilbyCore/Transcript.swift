@@ -7,9 +7,9 @@ public struct Transcript: Sendable {
     public private(set) var lines: [Line] = []
     /// Ids still awaiting a translation, oldest first.
     private var pending: [Line.ID] = []
-    private var nextID = 0
+    private var nextID: Line.ID
 
-    public init() {}
+    public init(firstID: Line.ID = 0) { nextID = firstID }
 
     /// The oldest line that has not been translated yet.
     public var nextPending: Line? {

@@ -1,8 +1,41 @@
 import Testing
+
 @testable import BilbyCore
 
 @Suite("ClauseBuffer")
 struct ClauseBufferTests {
+    @Test("a revision behind a forced cut cannot replay the closed words")
+    func revisedBehindCut() {
+        var buffer = ClauseBuffer(policy: Self.shortPolicy)
+        let original = "one two three four five six seven eight nine ten eleven twelve"
+        let revised = "one two three four five six seven eight nine ten eleven TWELFTH"
+        let first = buffer.consume(Utterance(original + " next"))
+        let last = buffer.consume(Utterance(revised + " next thought.", isFinal: true))
+        #expect((first + last).map(\.text) == [original, "next thought."])
+    }
+
+    @Test("a single large update and its late punctuation keep all words exactly once")
+    func longBurst() {
+        var buffer = ClauseBuffer()
+        let words = (0..<103).map { "word\($0)" }
+        let source = words.joined(separator: " ")
+        var lines = buffer.consume(Utterance(source))
+        #expect(lines.count == 4)
+        #expect(buffer.pending == "word100 word101 word102")
+        lines += buffer.consume(Utterance(source + ". Ready now.", isFinal: true))
+        #expect(lines.map(\.text).joined(separator: " ") == source + ". Ready now.")
+        #expect(lines.allSatisfy { $0.text.wordCount <= 25 })
+    }
+
+    @Test("a revision to the open clause replaces the hypothesis")
+    func revisedDraft() {
+        var buffer = ClauseBuffer()
+        _ = buffer.consume(Utterance("Done. We need fifteen"))
+        _ = buffer.consume(Utterance("Done. We need fifty"))
+        #expect(buffer.pending == "We need fifty")
+        let closed = buffer.consume(Utterance("Done. We need fifty", isFinal: true))
+        #expect(closed.map(\.text) == ["We need fifty"])
+    }
 
     /// The safety-net cut is a last resort in production, so tests that are
     /// about it say so explicitly rather than riding on the default.
@@ -56,14 +89,16 @@ struct ClauseBufferTests {
 
     @Test("a final utterance releases the tail without punctuation")
     func finalReleasesTail() {
-        #expect(clauses([Utterance("no punctuation here", isFinal: true)])
+        #expect(
+            clauses([Utterance("no punctuation here", isFinal: true)])
                 == [["no punctuation here"]])
     }
 
     @Test("a long clause is cut at a comma rather than left hanging")
     func cutsLongClauseAtSoftBreak() {
         let text = "one two three four five six seven eight nine ten, eleven twelve"
-        #expect(clauses([Utterance(text)], policy: Self.shortPolicy)
+        #expect(
+            clauses([Utterance(text)], policy: Self.shortPolicy)
                 == [["one two three four five six seven eight nine ten,"]])
     }
 
@@ -72,7 +107,8 @@ struct ClauseBufferTests {
     /// which was then retranslated several times a second.
     @Test("unpunctuated speech is still cut into lines")
     func cutsSpeechWithoutPunctuation() {
-        let text = "so i just thought it would be really fun to go and try to build "
+        let text =
+            "so i just thought it would be really fun to go and try to build "
             + "this even if it did not work out"
         let got = clauses([Utterance(text)], policy: Self.shortPolicy)
         #expect(got.first?.count == 1)
@@ -93,8 +129,11 @@ struct ClauseBufferTests {
             Utterance("It appears that the website has become alive."),
             Utterance("watch out, Dwight."),
         ])
-        #expect(got == [["It appears that the website has become alive."],
-                        ["watch out, Dwight."]])
+        #expect(
+            got == [
+                ["It appears that the website has become alive."],
+                ["watch out, Dwight."],
+            ])
     }
 
     @Test("a clause with no words never reaches the screen")

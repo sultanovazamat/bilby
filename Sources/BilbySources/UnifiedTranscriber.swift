@@ -122,9 +122,7 @@ public struct UnifiedTranscriber: AudioTranscribing {
             // stops beat any timing guess.
             @Sendable func partial(_ text: String) {
                 pulse.heard()
-                let seen = spoken.observe(text, pause: nil)
-                guard !seen.tail.isEmpty else { return }
-                continuation.yield(Utterance(seen.tail, isFinal: false, at: clock.position))
+                for update in spoken.updates(text, at: clock.position) { continuation.yield(update) }
             }
 
             // Seconds of silence fed before the real stream, which the

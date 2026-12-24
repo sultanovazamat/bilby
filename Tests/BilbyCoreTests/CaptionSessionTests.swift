@@ -5,6 +5,51 @@ import Testing
 
 @Suite("CaptionSession")
 struct CaptionSessionTests {
+    private actor RecordingTranslator: Translating {
+        private(set) var inputs: [String] = []
+
+        func translate(_ text: String, to language: Language) async throws -> String {
+            inputs.append(text)
+            return try await EchoTranslator().translate(text, to: language)
+        }
+    }
+
+    @Test("a growing or single 21-word hypothesis retains its opening at the translator", arguments: [true, false])
+    func intactDraft(growing: Bool) async {
+        let source =
+            "Never deploy the new version of the billing service to production before "
+            + "the database migration has finished on all three servers"
+        let words = source.split(separator: " ")
+        #expect(words.count == 21)
+        var inputs = growing ? (1..<words.count).map { Utterance(words.prefix($0).joined(separator: " ")) } : []
+        inputs += [Utterance(source), Utterance(source + ".", isFinal: true), Utterance("All clear", isFinal: true)]
+        let recorder = RecordingTranslator()
+        let session = CaptionSession(translator: recorder, target: Language("ru"), draftInterval: .zero)
+        var lines: [Line] = []
+        var translations: [Line.ID: String] = [:]
+        for await event in session.events(from: stream(inputs)) {
+            if case .line(let line) = event { lines.append(line) }
+            if case .translated(let id, let text) = event { translations[id] = text }
+        }
+        let sent = await recorder.inputs
+        #expect(sent.dropLast(2).last == source)
+        #expect(lines.map(\.source) == [source + ".", "All clear"])
+        #expect(lines.allSatisfy { translations[$0.id] == "[ru] " + $0.source })
+    }
+
+    @Test("two sentences with identical starts each get their own draft")
+    func repeatedDraft() async {
+        let session = CaptionSession(translator: EchoTranslator(), target: Language("ru"))
+        let inputs = [
+            Utterance("Please wait"), Utterance("Please wait here.", isFinal: true), Utterance("Please wait"),
+        ]
+        var count = 0
+        for await event in session.events(from: stream(inputs)) {
+            if case .draft = event { count += 1 }
+        }
+        #expect(count == 2)
+    }
+
     private actor StalledTranslator: Translating {
         private var waiting: CheckedContinuation<String, Never>?
         private let started: AsyncStream<Void>.Continuation

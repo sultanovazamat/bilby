@@ -108,8 +108,61 @@ struct Preview {
                 try save(bar, to: directory.appendingPathComponent("bar-\(size.rawValue)-\(appearance).png"))
             }
             model.type = TextSize.medium.type(systemScale: 1)
+            try qualityScenes(scheme, appearance, directory)
         }
         print("Wrote previews to \(directory.path)")
+    }
+
+    @MainActor
+    private static func qualityScenes(_ scheme: ColorScheme, _ appearance: String, _ directory: URL) throws {
+        let model = CaptionModel()
+        var engine = CaptionEngine()
+        func frame(_ name: String, width: Double = 560) throws {
+            model.type = TextSize.large.type(systemScale: 1)
+            let bar = CaptionBar(model: model, perform: { _ in })
+                .frame(width: width).padding(26)
+                .background(scheme == .dark ? Color(white: 0.11) : Color(white: 0.92))
+                .environment(\.colorScheme, scheme)
+            try save(bar, to: directory.appendingPathComponent("quality-\(name)-\(appearance).png"))
+        }
+        func update(_ source: String, _ translation: String?, final: Bool = false) {
+            for event in engine.consume(Utterance(source, isFinal: final)) { model.apply(event) }
+            while let line = engine.nextPending {
+                for event in engine.resolve(line.id, translation: translation) { model.apply(event) }
+            }
+            if !final, let translation { model.apply(.draft(translation)) }
+        }
+
+        let source =
+            "Never deploy the new version of the billing service to production before "
+            + "the database migration has finished on all three servers"
+        let translation =
+            "Никогда не выпускайте новую версию платёжного сервиса, "
+            + "пока миграция базы данных не завершится на всех трёх серверах"
+        update(source, translation)
+        try frame("long-draft")
+        update(source + ".", translation + ".", final: true)
+        try frame("long")
+        update("All clear", "Всё готово")
+        try frame("next")
+        model.clear()
+        update("We are going to call", "Мы собираемся позвонить")
+        try frame("call")
+        update("We are going to call off", "Мы собираемся отменить")
+        try frame("call-off")
+        update("We are going to call off tomorrow’s launch.", "Мы собираемся отменить завтрашний запуск.", final: true)
+        try frame("launch")
+        model.clear()
+        update("Fifteen people", "Пятнадцать человек")
+        try frame("number")
+        update("Fifteen, sorry, fifty people.", "Пятьдесят человек.", final: true)
+        try frame("corrected")
+        model.clear()
+        update("One. Two.", nil, final: true)
+        try frame("unavailable")
+        model.clear(keepingHistory: true)
+        update("New session", nil)
+        try frame("restart")
     }
 
     static func render(_ side: CGFloat, listening: Bool) {

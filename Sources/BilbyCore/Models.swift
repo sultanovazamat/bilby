@@ -52,6 +52,8 @@ public enum CaptionEvent: Equatable, Sendable {
     case line(Line)
     /// The translation for a line that was already shown.
     case translated(Line.ID, String)
+    /// Settle a line with the original only, or withdraw a failed draft.
+    case unavailable(Line.ID?)
     /// A provisional translation of the sentence still being spoken. Unlike a
     /// line it may change, and it exists because waiting for the model to
     /// commit to a full stop costs 1.2 s — measured.

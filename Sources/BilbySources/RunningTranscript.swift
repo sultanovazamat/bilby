@@ -19,6 +19,20 @@ final class RunningTranscript: @unchecked Sendable {
     private var latest = ""
     private var changedAt = ContinuousClock.now
 
+    /// The next observation drops everything through its last stop. End
+    /// that prefix explicitly so even a verbatim repetition starts fresh.
+    func updates(_ whole: String, at time: Duration) -> [Utterance] {
+        let tail = observe(whole, pause: nil).tail
+        guard !tail.isEmpty else { return [] }
+        guard let stop = tail.lastIndex(where: { Self.terminators.contains($0) }) else {
+            return [Utterance(tail, at: time)]
+        }
+        var events = [Utterance(String(tail[...stop]), isFinal: true, at: time)]
+        let open = tail[tail.index(after: stop)...].trimmingCharacters(in: .whitespaces)
+        if !open.isEmpty { events.append(Utterance(open, at: time)) }
+        return events
+    }
+
     var isAtBoundary: Bool {
         lock.lock()
         defer { lock.unlock() }

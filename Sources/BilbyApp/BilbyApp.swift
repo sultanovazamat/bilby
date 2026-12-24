@@ -341,6 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = UIResources.bundle
         let controls: (WindowControl) -> Void = { [weak self] in self?.perform($0) }
         self.panel = CaptionPanel(content: CaptionBar(model: model, perform: controls))
+        model.onTimedChange = { [weak self] in self?.panel?.fitContent() }
         self.history = HistoryPanel(content: HistoryView(model: model, perform: controls))
         applyTextSize()
         refreshSources()
@@ -619,10 +620,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             })
             let session = CaptionSession(
                 translator: AppleTranslator(), target: chosenTarget,
+                firstLineID: (model.latest?.id ?? -1) + 1,
                 onOverflow: overflow, cancellation: cancellation)
             for await event in session.events(from: utterances) {
                 guard !Task.isCancelled, generation == mine else { break }
                 switch event {
+                case .unavailable:
+                    break
                 case .live:
                     diagnostics.heardSomething()
                 case .line(let line):

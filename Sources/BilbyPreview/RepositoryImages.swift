@@ -25,18 +25,20 @@ enum PreviewCaptions {
             ),
             ("Two senior hires are pending offer.", "Falta enviar las ofertas a dos candidatos sénior."),
         ])
-        model.apply(.live("And the bridge round term sheet"))
-        model.apply(.draft("Y la hoja de términos de la ronda puente"))
+        model.apply(.live("And the bridge round term sheet"), at: .seconds(20))
+        model.apply(.draft("Y la hoja de términos de la ronda puente"), at: .seconds(20))
         return model
     }
 
     private static func translated(_ lines: [(String, String)]) -> CaptionModel {
         let model = CaptionModel()
         var engine = CaptionEngine()
-        for (source, translation) in lines {
-            for event in engine.consume(Utterance(source, isFinal: true)) { model.apply(event) }
+        for (index, pair) in lines.enumerated() {
+            let (source, translation) = pair
+            let time = Duration.seconds(index * 4)
+            for event in engine.consume(Utterance(source, isFinal: true)) { model.apply(event, at: time) }
             if let line = model.latest {
-                for event in engine.resolve(line.id, translation: translation) { model.apply(event) }
+                for event in engine.resolve(line.id, translation: translation) { model.apply(event, at: time) }
             }
         }
         return model

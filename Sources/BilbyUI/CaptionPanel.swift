@@ -22,8 +22,9 @@ public final class CaptionPanel: NSPanel, NSWindowDelegate {
     /// bottom, and the two disagreeing walked the bar two hundred thousand
     /// points below the screen over one meeting.
     private var anchor: NSPoint = .zero
+    private var constrainWidth: ((CGFloat) -> Void)?
 
-    public init(content: some View) {
+    public init(content: some View, rememberPosition: Bool = true) {
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 880, height: 124),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -41,14 +42,18 @@ public final class CaptionPanel: NSPanel, NSWindowDelegate {
         // Deliberately not `.preferredContentSize`: that makes the hosting
         // view a second thing that resizes the window, anchored to the
         // opposite edge from `fitContent`. One resize path, one anchor.
-        contentView = FirstMouseHostingView(rootView: content)
-        delegate = self
-
-        if !setFrameUsingName(Self.autosave) || !isSomewhereVisible {
+        if !rememberPosition || !setFrameUsingName(Self.autosave) || !isSomewhereVisible {
             placeAtBottom()
         }
+        // An unconstrained hosting view reports the height of a single
+        // unwrapped line even when the window is only 560 points wide.
+        let hosting = FirstMouseHostingView(rootView: content.frame(width: frame.width))
+        hosting.sizingOptions = [.intrinsicContentSize]
+        constrainWidth = { [weak hosting] width in hosting?.rootView = content.frame(width: width) }
+        contentView = hosting
+        delegate = self
         anchor = frame.origin
-        setFrameAutosaveName(Self.autosave)
+        if rememberPosition { setFrameAutosaveName(Self.autosave) }
     }
 
     /// A position saved on a display that is no longer attached — or one that
@@ -79,6 +84,7 @@ public final class CaptionPanel: NSPanel, NSWindowDelegate {
         guard abs(width - frame.width) > 0.5 else { return }
         let centre = frame.midX
         anchor = NSPoint(x: centre - width / 2, y: anchor.y)
+        constrainWidth?(width)
         setFrame(
             NSRect(x: anchor.x, y: anchor.y, width: width, height: frame.height), display: true)
         fitContent()

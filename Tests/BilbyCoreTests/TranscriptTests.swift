@@ -4,6 +4,15 @@ import Testing
 
 @Suite("Transcript")
 struct TranscriptTests {
+    @Test("a new session can append to retained history without recycling identifiers")
+    func retainedHistory() {
+        var transcript = Transcript(firstID: 501)
+        let current = transcript.append(Clause(text: "New session", at: .zero))
+        #expect(current.id == 501)
+        let stale = transcript.resolve(0, translation: "Late")
+        #expect(!stale)
+        #expect(transcript.nextPending == current)
+    }
 
     @Test("retains only the latest 500 lines and their pending translations")
     func boundsHistoryAndPendingWork() {

@@ -21,7 +21,9 @@ public struct ClauseBuffer: Sendable {
     }
 
     private let policy: Policy
-    /// The part of the current utterance already turned into clauses.
+    // Keep only the last committed piece and its offset. A cumulative
+    // hypothesis can contain several minutes of already closed speech.
+    private var offset = 0
     private var shown = ""
     /// The words spoken since the last clause closed. Recognised long before
     /// the model commits to a full stop, so this is what a draft translates.
@@ -31,80 +33,74 @@ public struct ClauseBuffer: Sendable {
 
     /// Feeds one recognition result and returns the clauses it completed.
     public mutating func consume(_ utterance: Utterance) -> [Clause] {
-        // Utterance boundaries are detected by content, not by `isFinal`.
-        // Finals arrive seconds late and are not forwarded at all, so relying
-        // on them left `shown` stale and sliced the opening words off every
-        // following sentence — "watch out" arrived as "ch out".
-        var rest: Substring
-        // How much of what is on screen this result still agrees with. At
-        // least one character, and half rounded up: with `shown` a lone "."
-        // — the model's full stop, arriving after a pause had already closed
-        // its sentence — half rounded down was nothing, and every sentence
-        // after it lost its first letter.
-        let agreed = zip(utterance.text, shown).prefix(while: ==).count
-        if utterance.text.hasPrefix(shown) {
-            rest = utterance.text.dropFirst(shown.count)
-        } else if agreed > 0, agreed * 2 >= shown.count {
-            // Same sentence, reworded behind our back: one real result turned
-            // "off site" into "of site". Keep what is on screen and take only
-            // what is genuinely new.
-            rest = utterance.text.dropFirst(min(shown.count, utterance.text.count))
-        } else {
-            shown = ""
-            rest = utterance.text[...]
-        }
-
+        var rest = uncommitted(utterance)
         var clauses: [Clause] = []
-        while let cut = rest.firstIndex(where: { policy.terminators.contains($0) }) {
-            clauses.append(take(&rest, through: cut, at: utterance.at))
-        }
-
-        if utterance.isFinal {
-            clauses.append(Clause(text: rest.trimmed, at: utterance.at))
-            // Nothing is left over: leaving it pending kept a finished
-            // sentence on the live line and had it translated again as a
-            // draft.
-            rest = rest[rest.endIndex...]
-            shown = ""
-        } else if rest.wordCount >= policy.maxWords {
-            // Prefer a comma, but cut regardless: Parakeet emits no punctuation
-            // at all, and waiting for a full stop that never comes let a single
-            // "unfinished sentence" grow to the length of a whole monologue.
-            let cut = rest.lastIndex(where: { policy.softBreaks.contains($0) })
-                ?? boundary(in: rest, afterWords: policy.maxWords)
-            if let cut { clauses.append(take(&rest, through: cut, at: utterance.at)) }
-        }
-
-        pending = rest.trimmed
-
-        // A lone "." is a clause by the rules above and nonsense on screen.
-        return clauses.filter { $0.text.contains(where: \.isLetter) }
-    }
-
-    /// The end of the nth word, so a cut lands between words rather than
-    /// inside one.
-    private func boundary(in text: Substring, afterWords count: Int) -> Substring.Index? {
-        var words = 0
-        var index = text.startIndex
-        var inWord = false
-        while index < text.endIndex {
-            if text[index].isWhitespace {
-                if inWord { words += 1; if words >= count { return index } }
-                inWord = false
+        let limit = max(1, policy.maxWords)
+        while !rest.isEmpty {
+            // Look one word ahead. At exactly the limit the last word may
+            // still be growing, and a full stop can still complete it.
+            let words = rest.split(maxSplits: limit, whereSeparator: \.isWhitespace)
+            let end = words.count > limit ? words[limit - 1].endIndex : rest.endIndex
+            let window = rest[..<end]
+            let cut: Substring.Index
+            if let stop = window.firstIndex(where: { policy.terminators.contains($0) }) {
+                cut = window.index(after: stop)
+            } else if utterance.isFinal && end == rest.endIndex {
+                cut = end
+            } else if words.count >= limit,
+                let soft = window.lastIndex(where: { policy.softBreaks.contains($0) })
+            {
+                cut = window.index(after: soft)
+            } else if end < rest.endIndex {
+                cut = end
             } else {
-                inWord = true
+                break
             }
-            index = text.index(after: index)
+
+            let piece = rest[..<cut]
+            offset += shown.count
+            shown = String(piece)
+            rest = rest[cut...]
+            let text = piece.trimmed
+            if text.contains(where: { $0.isLetter || $0.isNumber }) {
+                clauses.append(Clause(text: text, at: utterance.at))
+            }
         }
-        return nil
+        pending = rest.trimmed
+        if utterance.isFinal { resetPrefix() }
+        return clauses
     }
 
-    private mutating func take(
-        _ rest: inout Substring, through cut: Substring.Index, at time: Duration
-    ) -> Clause {
-        let piece = rest[...cut]
-        shown += piece
-        rest = rest[rest.index(after: cut)...]
-        return Clause(text: piece.trimmed, at: time)
+    private mutating func uncommitted(_ utterance: Utterance) -> Substring {
+        let text = utterance.text.dropFirst(offset)
+        if text.hasPrefix(shown) { return text.dropFirst(shown.count) }
+
+        // A late final may revise a word in a sentence already shown.
+        // Resume at its actual boundary, never at a guessed character
+        // inside the following sentence.
+        if let last = shown.last, zip(text, shown).prefix(while: ==).count * 2 >= shown.count {
+            if policy.terminators.contains(last) {
+                if utterance.isFinal, let stop = text.firstIndex(where: { policy.terminators.contains($0) }) {
+                    return text[text.index(after: stop)...]
+                }
+            } else {
+                // The safety cut closed a number of words. A correction
+                // before it can change their length without reopening them.
+                let count = shown.wordCount
+                let words = text.split(maxSplits: count, whereSeparator: \.isWhitespace)
+                if count > 0, words.count >= count {
+                    let end = words[count - 1].endIndex
+                    shown = String(text[..<end])
+                    return text[end...]
+                }
+            }
+        }
+        resetPrefix()
+        return utterance.text[...]
+    }
+
+    private mutating func resetPrefix() {
+        offset = 0
+        shown = ""
     }
 }

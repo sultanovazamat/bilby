@@ -36,20 +36,17 @@ public struct CaptionBar: View {
                     // Same size and weight as the translation: people read
                     // both, and shrinking the source turned it into
                     // decoration.
+                    // Wrap the bounded clause. Truncating either row can
+                    // remove a negation or the condition that follows it.
                     Text(pair.source)
                         .font(line)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.head)
+                        .foregroundStyle(pair.settled && pair.translation == nil ? .primary : .secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                        .contentTransition(.interpolate)
                     if let translation = pair.translation {
                         Text(translation)
                             .font(line)
                             .foregroundStyle(pair.settled ? .primary : .secondary)
-                            .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
-                            .contentTransition(.interpolate)
                     }
                 } else if let status = model.status {
                     Label(status, systemImage: "waveform")
@@ -80,7 +77,6 @@ public struct CaptionBar: View {
         // An invisible bar must not be an invisible wall over the meeting.
         .allowsHitTesting(!hidden)
         .animation(.smooth(duration: 0.28), value: hidden)
-        .animation(.smooth(duration: 0.18), value: model.pair)
         .animation(.smooth(duration: 0.2), value: model.type)
     }
 }

@@ -6,7 +6,71 @@ import Testing
 @Suite("Caption model")
 @MainActor
 struct CaptionModelTests {
-    @Test("a finished sentence stays with its translation until the next one has a draft")
+    @Test("a throttled update invalidates the previous tail before its timer fires")
+    func staleTail() {
+        let model = CaptionModel()
+        model.apply(.live("We are going to call"), at: .zero)
+        model.apply(.draft("Мы собираемся позвонить"), at: .zero)
+        model.apply(.live("We are going to call off"), at: .milliseconds(300))
+        model.advance(to: .milliseconds(500))
+        #expect(model.draft == "Мы собираемся")
+        model.apply(.unavailable(nil), at: .milliseconds(510))
+        #expect(model.pair?.translation == nil)
+    }
+
+    @Test("a long final gives way to a short answer at the bounded deadline")
+    func longThenShort() {
+        let model = CaptionModel()
+        var engine = CaptionEngine()
+        let text =
+            "Never deploy the new version of the billing service to production before "
+            + "the database migration has finished on all three servers"
+        for event in engine.consume(Utterance(text, isFinal: true)) { model.apply(event, at: .zero) }
+        model.apply(
+            .translated(0, "Никогда не выпускайте обновление до завершения миграции на всех серверах."),
+            at: .zero)
+        model.apply(.live("All clear"), at: .milliseconds(200))
+        model.apply(.draft("Всё готово"), at: .milliseconds(250))
+        model.advance(to: .milliseconds(2999))
+        #expect(model.pair?.source == text)
+        #expect(model.pair?.translation?.hasPrefix("Никогда") == true)
+        model.advance(to: .milliseconds(3000))
+        #expect(model.pair == .init(source: "All clear", translation: "Всё готово", settled: false))
+    }
+
+    @Test("a delayed result from a previous stream cannot change retained history or the new bar")
+    func lateResult() {
+        let model = CaptionModel()
+        var first = CaptionEngine()
+        for event in first.consume(Utterance("Old.", isFinal: true)) { model.apply(event) }
+        model.clear(keepingHistory: true)
+        var second = CaptionEngine(firstLineID: 1)
+        for event in second.consume(Utterance("New.", isFinal: true)) { model.apply(event) }
+        model.apply(.translated(0, "Late"))
+        model.apply(.translated(1, "Now"))
+        #expect(model.lines.map(\.translation) == [nil, "Now"])
+        #expect(model.pair?.translation == "Now")
+    }
+
+    @Test("a failed translation cannot leave the previous draft under a correction")
+    func failureAndRestart() throws {
+        var engine = CaptionEngine()
+        let model = CaptionModel()
+        for event in engine.consume(Utterance("We need fifteen")) { model.apply(event) }
+        model.apply(.draft("Нужно пятнадцать"))
+        for event in engine.consume(Utterance("We need fifty", isFinal: true)) { model.apply(event) }
+        let id = try #require(model.latest?.id)
+        for event in engine.resolve(id, translation: nil) { model.apply(event) }
+        #expect(model.pair?.source == "We need fifty")
+        #expect(model.pair?.translation == nil)
+        #expect(model.live.isEmpty)
+        model.clear(keepingHistory: true)
+        #expect(model.pair == nil)
+        model.apply(.live("Next"))
+        #expect(model.pair?.source == "Next")
+    }
+
+    @Test("a finished pair stays readable even if the next draft arrives immediately")
     func pairSwitchesTogether() throws {
         let model = CaptionModel()
         var engine = CaptionEngine()
@@ -26,8 +90,50 @@ struct CaptionModelTests {
         #expect(model.pair?.source == "We need to talk about the runway.")
 
         model.apply(.draft("А потом нам следует"))
+        #expect(model.pair?.source == "We need to talk about the runway.")
+        model.advance(to: .seconds(4))
         #expect(
-            model.pair == CaptionModel.Pair(source: "And then we should", translation: "А потом нам следует", settled: false))
+            model.pair
+                == CaptionModel.Pair(source: "And then we should", translation: "А потом нам следует", settled: false))
+    }
+
+    @Test("one update can settle several lines, with bounded catch-up and no mismatched pairs")
+    func burst() {
+        var engine = CaptionEngine()
+        let model = CaptionModel()
+        for event in engine.consume(Utterance("One. Two. Three. Four more")) { model.apply(event, at: .zero) }
+        for text in ["Один.", "Два.", "Три."] {
+            guard let id = engine.nextPending?.id else {
+                Issue.record("missing line")
+                return
+            }
+            for event in engine.resolve(id, translation: text) { model.apply(event, at: .zero) }
+        }
+        model.apply(.draft("Ещё четыре"), at: .milliseconds(100))
+        #expect(model.lines.map(\.translation) == ["Один.", "Два.", "Три."])
+        model.advance(to: .milliseconds(899))
+        #expect(model.pair == .init(source: "One.", translation: "Один.", settled: true))
+        model.advance(to: .milliseconds(900))
+        #expect(model.pair == .init(source: "Three.", translation: "Три.", settled: true))
+        model.advance(to: .milliseconds(1800))
+        #expect(model.pair == .init(source: "Four more", translation: "Ещё четыре", settled: false))
+    }
+
+    @Test("a pause releases the last word, but clearing the session cancels that release")
+    func pause() {
+        let model = CaptionModel()
+        model.apply(.live("We are going to call"), at: .zero)
+        model.apply(.draft("Мы собираемся позвонить"), at: .zero)
+        model.advance(to: .milliseconds(449))
+        #expect(model.draft == "Мы собираемся")
+        model.advance(to: .milliseconds(450))
+        #expect(model.draft == "Мы собираемся позвонить")
+        model.apply(.live("Another longer sentence starts now"), at: .milliseconds(500))
+        model.apply(.draft("Начинается другое предложение"), at: .milliseconds(500))
+        model.clear()
+        model.apply(.live("Hi"), at: .milliseconds(510))
+        model.advance(to: .seconds(2))
+        #expect(model.pair == .init(source: "Hi", translation: nil, settled: false))
     }
 
     @Test("a draft follows its sentence when the sentence closes")
@@ -37,11 +143,13 @@ struct CaptionModelTests {
         for event in engine.consume(Utterance("Let us begin now")) { model.apply(event) }
         model.apply(.draft("Давайте начнём"))
         for event in engine.consume(Utterance("Let us begin now. So")) { model.apply(event) }
-        #expect(model.pair == CaptionModel.Pair(source: "Let us begin now.", translation: "Давайте начнём", settled: false))
+        #expect(
+            model.pair == CaptionModel.Pair(source: "Let us begin now.", translation: "Давайте начнём", settled: false))
 
         let line = try #require(model.latest)
         for event in engine.resolve(line.id, translation: "Давайте начнём.") { model.apply(event) }
-        #expect(model.pair == CaptionModel.Pair(source: "Let us begin now.", translation: "Давайте начнём.", settled: true))
+        #expect(
+            model.pair == CaptionModel.Pair(source: "Let us begin now.", translation: "Давайте начнём.", settled: true))
     }
 
     @Test("the first words show alone, before any translation exists")

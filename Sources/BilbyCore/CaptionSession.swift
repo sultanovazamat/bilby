@@ -12,12 +12,14 @@ public struct CaptionSession: Sendable {
     private let draftInterval: Duration
     private let onOverflow: @Sendable () -> Void
     private let cancellation: SessionCancellation?
+    private let firstLineID: Line.ID
 
     public init(
         translator: any Translating,
         target: Language,
         policy: ClauseBuffer.Policy = ClauseBuffer.Policy(),
         draftInterval: Duration = .milliseconds(400),
+        firstLineID: Line.ID = 0,
         onOverflow: @escaping @Sendable () -> Void = {},
         cancellation: SessionCancellation? = nil
     ) {
@@ -25,6 +27,7 @@ public struct CaptionSession: Sendable {
         self.target = target
         self.policy = policy
         self.draftInterval = draftInterval
+        self.firstLineID = firstLineID
         self.onOverflow = onOverflow
         self.cancellation = cancellation
     }
@@ -36,15 +39,20 @@ public struct CaptionSession: Sendable {
         let pulse = Pulse()
         let task = Task {
             // Owned by this task alone, so no lock and no actor are needed.
-            var engine = CaptionEngine(policy: policy)
+            var engine = CaptionEngine(policy: policy, firstLineID: firstLineID)
 
             var lastDraft = ""
-            var lastDraftAt = ContinuousClock.now - .seconds(10)
+            var lastDraftAt: ContinuousClock.Instant?
 
             for await utterance in utterances {
                 guard !Task.isCancelled, !cancellation.isCancelled else { break }
                 pulse.heard()
-                for event in engine.consume(utterance) { continuation.yield(event) }
+                let events = engine.consume(utterance)
+                if utterance.isFinal || engine.nextPending != nil || engine.draftable == nil {
+                    lastDraft = ""
+                    lastDraftAt = nil
+                }
+                for event in events { continuation.yield(event) }
 
                 while let line = engine.nextPending {
                     pulse.translating(chars: line.source.count)
@@ -62,7 +70,7 @@ public struct CaptionSession: Sendable {
                 // takes the reader's wait from 1.6 s down to under half.
                 if let draft = engine.draftable,
                     draft != lastDraft,
-                    ContinuousClock.now - lastDraftAt >= draftInterval
+                    lastDraftAt.map({ ContinuousClock.now - $0 >= draftInterval }) ?? true
                 {
                     lastDraft = draft
                     lastDraftAt = ContinuousClock.now
@@ -70,7 +78,12 @@ public struct CaptionSession: Sendable {
                     let text = try? await translator.translate(draft, to: target)
                     guard !Task.isCancelled else { break }
                     pulse.translated()
-                    if let text { continuation.yield(.draft(text)) }
+                    if let text {
+                        continuation.yield(.draft(text))
+                    } else {
+                        lastDraft = ""
+                        continuation.yield(.unavailable(nil))
+                    }
                 }
             }
             continuation.finish()

@@ -5,6 +5,20 @@ import Testing
 
 @Suite("Running transcript")
 struct RunningTranscriptTests {
+    @Test("identical adjacent sentences and their shared opening survive the streaming handoff")
+    func repeatedOpening() {
+        let running = RunningTranscript()
+        var engine = CaptionEngine()
+        for whole in [
+            "Please wait.", "Please wait. Please", "Please wait. Please wait.",
+            "Please wait. Please wait. Please wait outside. All clear",
+        ] {
+            for update in running.updates(whole, at: .zero) { _ = engine.consume(update) }
+        }
+        #expect(engine.transcript.lines.map(\.source) == ["Please wait.", "Please wait.", "Please wait outside."])
+        #expect(engine.draftable == "All clear")
+    }
+
     @Test("a rollover flushes a short unfinished tail once without replaying completed clauses")
     func rolloverFlushesOnlyTail() {
         let running = RunningTranscript()
