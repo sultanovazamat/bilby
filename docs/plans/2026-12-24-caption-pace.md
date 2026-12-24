@@ -46,7 +46,7 @@ instead of three. This optimization has no demonstrated audio latency gain.
 
 ## Measurement
 
-Run the four opt-in commands in the README separately with the models
+Run the four audio commands in the README separately with the models
 already prepared. The new dialogue uses three synthetic English voices
 and gaps of 600, 900 and 1,200 ms in rotation. It exercises a new speaker
 starting while the previous pair still owns the bar. Attribute a pending
@@ -117,3 +117,89 @@ build, signature, Hardened Runtime and the isolated launch. All 26
 caption quality images matched the previous render byte for byte across
 both appearances. The ten differing setup images changed only within
 the time-driven illustration. Static renders do not establish timing.
+
+## A skipped extension before a pause
+
+When a speaker continues within the 400 ms draft interval, the previous
+session could leave the old translation on the bar until the next input.
+In particular, the recognizer could already have added a negation that
+was absent from the translation throughout a pause.
+
+Keep one pending extension per stream. A new distinct partial replaces
+the pending one. Regular updates still use the original 400 ms throttle.
+After one interval of quiet, translate the last extension. An identical
+partial leaves its deadline alone.
+
+Early TDT passes advance 420 ms of audio each. Decoding time varies,
+so two passes can arrive less than 400 ms apart. A fixed 400 ms timer
+then started an extra translation between regular passes in a controlled
+replay. When the audio timestamps advance by at least one interval but
+the wall clock is still inside the throttle, wait for two quiet intervals
+(800 ms by default). A new update outside the throttle still translates
+immediately. The trade-off is a longer wait on a real pause in this case.
+
+An endpoint cancels a sleeping timer. If the exact source bytes and
+language already have a request in flight in this session, the endpoint
+can use its response directly. A failure still permits an independent
+final attempt.
+
+Each stream owns its translation state. New source rows are emitted before
+waiting for an obsolete request to finish. Its result is discarded. If a
+translator ignores cancellation, the next translation still waits for it
+to return to preserve serial ordering. Stop closes the output immediately.
+
+### Timed text replay
+
+Run `BILBY_AUDIO_PROBE=pause swift test --filter MultilingualProbe` with
+English to Russian installed. The probe warms Apple Translation, feeds
+“We should” followed by “We should not deploy” and sends a punctuated
+endpoint 1.4 seconds after the scheduled extension. It measures from the
+updated source in CaptionModel to the first visible Russian negative
+particle. Both partials have zero audio timestamps, so this measures the
+single-interval path. This check does not judge the rest of the translation.
+The regression assertion checks draft delivery independently of wording.
+
+The same driver ran three times per build, alternating the order of
+the two builds on the same Mac. The table compares `abd9188` with the
+final timer change. Times are medians in milliseconds.
+
+| Scheduled extension after onset | Before | After |
+| --- | ---: | ---: |
+| 120 ms | 1,585 | 489 |
+| 240 ms | 1,554 | 482 |
+| 320 ms | 1,529 | 491 |
+| 480 ms control | 68 | 82 |
+
+Across the nine early extensions per build the median was 1,556 → 489 ms,
+with ranges of 1,481–1,614 and 478–519 ms. The interval from the final
+source event to final translation was 79 → 86 ms at the median and
+167 → 102 ms at the maximum. The first draft was 86 → 80 ms at the
+median. In the earlier trial before the audio timing rule, the median
+delay to the negation was 1,545 → 484 ms.
+
+These are repeated measurements of one synthetic example. They exclude
+recognition, audio capture and physical display time. Each early extension
+made one additional request because punctuation changed at the endpoint.
+
+### Audio checks after the timer change
+
+The English replays used the same fixtures as the independent run above.
+The table gives counts from one run per build. All requests completed in
+the latest English runs. Recognition edits were unchanged.
+
+| Probe | Completed requests | Word erasures | Translation gaps |
+| --- | ---: | ---: | ---: |
+| Unified | 27 → 27 | 22/39 → 20/39 | 0 → 0 |
+| TDT | 26 → 26 | 21/39 → 21/39 | 0 → 0 |
+| TDT dialogue | 35 → 35 | 13/47 → 13/47 | 0 → 0 |
+
+A run with the earlier fixed timer had a 183 ms gap on TDT. It did not
+recur in the run above. A single replay cannot establish that gaps are
+eliminated or that overall flicker has changed. Unit tests exercise the
+cancelled and superseded requests that these English runs did not hit.
+
+The mixed replay again had four recognition edits in 35 words and two
+translated English lines. Five of 15 requests failed. The German to
+Russian pair was unavailable on this Mac. The probe now reports attempts,
+completions, cancellations and failures separately. Subtracting successful
+calls from output events can miscount reuse when a response is superseded.

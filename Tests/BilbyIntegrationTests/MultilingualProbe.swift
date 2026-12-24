@@ -14,12 +14,21 @@ struct MultilingualProbe {
 
     private actor MeasuredTranslator: Translating {
         private let translator = AppleTranslator()
+        private(set) var started = 0
         private(set) var completed = 0
+        private(set) var cancelled = 0
 
         func translate(_ text: String, from source: Language, to target: Language) async throws -> String {
-            let result = try await translator.translate(text, from: source, to: target)
-            completed += 1
-            return result
+            started += 1
+            do {
+                let result = try await translator.translate(text, from: source, to: target)
+                try Task.checkCancellation()
+                completed += 1
+                return result
+            } catch {
+                if Task.isCancelled { cancelled += 1 }
+                throw error
+            }
         }
     }
 
@@ -198,6 +207,69 @@ struct MultilingualProbe {
         Int(time.components.seconds) * 1000 + Int(time.components.attoseconds / 1_000_000_000_000_000)
     }
 
+    /// Isolate translation from recognition using timed partials and a
+    /// synthetic 1.4 s endpoint delay. No audio or translation text is logged.
+    @MainActor
+    @Test(.enabled(if: Self.mode == "pause"))
+    func pauseBeforeEndpoint() async throws {
+        let translator = AppleTranslator()
+        let target = Language("ru")
+        // The first availability lookup on this Mac sometimes misses an
+        // installed pair. Allow one second for discovery before timing starts.
+        let deadline = ContinuousClock.now + .seconds(1)
+        while await LanguageAvailability().status(
+            from: Locale.Language(identifier: "en"), to: Locale.Language(identifier: target.code)) != .installed
+        {
+            try #require(ContinuousClock.now < deadline, "Install the English to Russian translation pair first.")
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        _ = try await translator.translate("This is a sample", from: .english, to: target)
+        for delay in [120, 240, 320, 480] {
+            let input = AsyncStream<Utterance>.makeStream()
+            let session = CaptionSession(translator: translator, target: target)
+            let events = session.events(from: input.stream)
+            let model = CaptionModel()
+            let updated = "We should not deploy"
+            let start = ContinuousClock.now
+            let playback = Task {
+                defer { input.continuation.finish() }
+                input.continuation.yield(Utterance("We should"))
+                try await Task.sleep(until: start + .milliseconds(delay), clock: .continuous)
+                input.continuation.yield(Utterance(updated))
+                try await Task.sleep(until: start + .milliseconds(delay + 1400), clock: .continuous)
+                input.continuation.yield(Utterance(updated + ".", isFinal: true))
+            }
+            defer { playback.cancel() }
+            var extensionMS: Int?
+            var draftMS: Int?
+            var negativeMS: Int?
+            var lineMS: Int?
+            var finalMS: Int?
+            for await event in events {
+                model.apply(event)
+                let now = ms(ContinuousClock.now - start)
+                if case .live(let source, _) = event, source == updated { extensionMS = now }
+                if case .draft = event, let extensionMS { draftMS = now - extensionMS }
+                if let extensionMS, negativeMS == nil, words(model.pair?.translation ?? "").contains("не") {
+                    negativeMS = now - extensionMS
+                }
+                if case .line = event { lineMS = now }
+                if case .translated = event, let lineMS { finalMS = now - lineMS }
+            }
+            try await playback.value
+            print(
+                "pause offsetMS=\(delay) sourceMS=\(extensionMS ?? -1) updatedDraftMS=\(draftMS ?? -1) "
+                    + "negationMS=\(negativeMS ?? -1) endpointTranslationMS=\(finalMS ?? -1)")
+            // A translator can phrase a negative differently. Assert delivery
+            // before the endpoint and report the language-specific check separately.
+            let first = try #require(extensionMS)
+            let endpoint = try #require(lineMS)
+            let latency = try #require(draftMS)
+            #expect(first + latency < endpoint)
+            #expect(finalMS != nil && model.lines.count == 1)
+        }
+    }
+
     @MainActor
     @Test(.enabled(if: ["1", "unified", "tdt", "dialogue"].contains(Self.mode)))
     func syntheticSwitches() async throws {
@@ -334,9 +406,14 @@ struct MultilingualProbe {
                     + "finalWaitMS=\(turn.finalWaitMS ?? -1) lastStableWordMS=\(turn.wordStarts.last ?? -1) "
                     + "stop=\(punctuation)")
         }
+        let started = await translator.started
         let completed = await translator.completed
+        let cancelled = await translator.cancelled
+        // A completed request can still be superseded before its event
+        // is emitted. Output count minus completions is not a reuse count.
         print(
-            "synthetic lines=\(lines) translated=\(translated) calls=\(completed) reused=\(drafts + translated.count - completed)"
+            "synthetic lines=\(lines) translated=\(translated) drafts=\(drafts) started=\(started) "
+                + "completed=\(completed) cancelled=\(cancelled) failed=\(started - completed - cancelled)"
         )
         #expect(lines == turns.count)
         if switches {

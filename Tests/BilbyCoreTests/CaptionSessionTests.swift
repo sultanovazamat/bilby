@@ -145,6 +145,73 @@ struct CaptionSessionTests {
         #expect(await recorder.inputs == ["The data"])
     }
 
+    @Test("the last extension before a pause reaches translation without another recognition event")
+    func extensionBeforeSilence() async {
+        let recorder = RecordingTranslator()
+        let session = CaptionSession(translator: recorder, target: Language("ru"))
+        let input = AsyncStream<Utterance>.makeStream()
+        let events = session.events(from: input.stream)
+        let latest = "We should not deploy"
+        let endpoint = Utterance(latest, isFinal: true)
+        // A missing trailing draft must fail the test rather than hang the suite.
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            input.continuation.finish()
+        }
+        defer { timeout.cancel() }
+        for text in ["We should", "We should not", latest] { input.continuation.yield(Utterance(text)) }
+        var drafts: [String] = []
+        var settled: [String] = []
+        for await event in events {
+            if case .draft(let text, _) = event {
+                drafts.append(text)
+                if text == "[ru] " + latest {
+                    input.continuation.yield(endpoint)
+                    input.continuation.finish()
+                }
+            }
+            if case .translated(_, let text) = event { settled.append(text) }
+        }
+        #expect(drafts == ["[ru] We should", "[ru] " + latest])
+        #expect(settled == ["[ru] " + latest])
+        #expect(await recorder.inputs == ["We should", latest])
+    }
+
+    @Test("a burst of partials followed by an endpoint cancels the sleeping draft")
+    func endpointDuringThrottle() async {
+        let recorder = RecordingTranslator()
+        let session = CaptionSession(translator: recorder, target: Language("ru"), draftInterval: .seconds(10))
+        let words = "We should not deploy before the migration has completed".split(separator: " ")
+        let updates = (2...words.count).map { Utterance(words.prefix($0).joined(separator: " ")) }
+        let final = words.joined(separator: " ") + "."
+        let inputs = updates + [Utterance(final, isFinal: true)]
+        var drafts = 0
+        for await event in session.events(from: stream(inputs)) {
+            if case .draft = event { drafts += 1 }
+        }
+        #expect(drafts == 1)
+        #expect(await recorder.inputs == ["We should", final])
+    }
+
+    @Test("a slow decoder delivering two results close together does not trigger a draft between regular passes")
+    func decoderJitter() async throws {
+        let recorder = RecordingTranslator()
+        let session = CaptionSession(translator: recorder, target: Language("ru"), draftInterval: .milliseconds(200))
+        let input = AsyncStream<Utterance>.makeStream()
+        defer { input.continuation.finish() }
+        let events = session.events(from: input.stream)
+        input.continuation.yield(Utterance("Please wait", at: .zero))
+        input.continuation.yield(Utterance("Please wait here", at: .milliseconds(220)))
+        for await event in events {
+            if case .live("Please wait here", _) = event {
+                try await Task.sleep(for: .milliseconds(275))
+                input.continuation.yield(Utterance("Please wait here today.", isFinal: true, at: .milliseconds(440)))
+                input.continuation.finish()
+            }
+        }
+        #expect(await recorder.inputs == ["Please wait", "Please wait here today."])
+    }
+
     @Test("a growing or single 21-word hypothesis retains its opening at the translator", arguments: [true, false])
     func intactDraft(growing: Bool) async {
         let source =
@@ -184,20 +251,128 @@ struct CaptionSessionTests {
     private actor StalledTranslator: Translating {
         private var waiting: CheckedContinuation<String, Never>?
         private let started: AsyncStream<Void>.Continuation
+        private let stallOn: Int
+        private let failAfterRelease: Bool
+        private(set) var inputs: [String] = []
+        private(set) var overlapped = false
 
-        init(started: AsyncStream<Void>.Continuation) { self.started = started }
+        init(started: AsyncStream<Void>.Continuation, stallOn: Int = 1, failAfterRelease: Bool = false) {
+            self.started = started
+            self.stallOn = stallOn
+            self.failAfterRelease = failAfterRelease
+        }
 
         func translate(_ text: String, from source: Language, to language: Language) async throws -> String {
-            await withCheckedContinuation { continuation in
+            if waiting != nil { overlapped = true }
+            inputs.append(text)
+            guard inputs.count == stallOn else { return source.code + " " + text }
+            let result = await withCheckedContinuation { continuation in
                 waiting = continuation
                 started.yield(())
                 started.finish()
             }
+            if failAfterRelease { throw EchoTranslator.Failed() }
+            return result
         }
 
         func release() {
             waiting?.resume(returning: "Finished after Stop")
             waiting = nil
+        }
+    }
+
+    @Test("Stop and restart do not adopt a delayed response from the previous stream")
+    func stopDuringDelayedDraft() async {
+        let started = AsyncStream<Void>.makeStream()
+        let translator = StalledTranslator(started: started.continuation, stallOn: 2)
+        let input = AsyncStream<Utterance>.makeStream()
+        let cancellation = SessionCancellation()
+        let session = CaptionSession(
+            translator: translator, target: Language("ru"), draftInterval: .milliseconds(100),
+            cancellation: cancellation)
+        let events = session.events(from: input.stream)
+        input.continuation.yield(Utterance("We should"))
+        input.continuation.yield(Utterance("We should wait"))
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            Issue.record("The delayed request failed to start or Stop waited for translation")
+            started.continuation.finish()
+            await translator.release()
+        }
+        defer { timeout.cancel() }
+        for await _ in started.stream { break }
+        cancellation.cancel()
+        input.continuation.finish()
+        var drafts: [String] = []
+        for await event in events {
+            if case .draft(let text, _) = event { drafts.append(text) }
+        }
+        #expect(drafts == ["en We should"])
+        let fresh = CaptionSession(translator: translator, target: Language("ru"))
+        await translator.release()
+        let next = stream([Utterance("We should wait", isFinal: true)])
+        var received: [CaptionEvent] = []
+        for await event in fresh.events(from: next) { received.append(event) }
+        #expect(received.count == 2)
+        #expect(received.last == .translated(0, "en We should wait"))
+    }
+
+    @Test(
+        "a newer source appears during a delayed request even if the translator ignores cancellation",
+        arguments: [
+            (Utterance("We should not deploy", isFinal: true), false),
+            (Utterance("We should not deploy", isFinal: true), true),
+            (Utterance("We should not deploy.", isFinal: true), false),
+            (Utterance("We cannot proceed"), false),
+            (Utterance("We should not deploy", sourceLanguage: Language("de")), false),
+        ])
+    func supersedeDuringRequest(next: Utterance, fail: Bool) async {
+        let started = AsyncStream<Void>.makeStream()
+        let translator = StalledTranslator(started: started.continuation, stallOn: 2, failAfterRelease: fail)
+        let input = AsyncStream<Utterance>.makeStream()
+        let session = CaptionSession(translator: translator, target: Language("ru"), draftInterval: .milliseconds(100))
+        let events = session.events(from: input.stream)
+        let extensionText = "We should not deploy"
+        input.continuation.yield(Utterance("We should"))
+        input.continuation.yield(Utterance(extensionText))
+        let sender = Task {
+            for await _ in started.stream {
+                input.continuation.yield(next)
+                input.continuation.finish()
+            }
+        }
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            Issue.record("Source was blocked on a stale translation")
+            input.continuation.finish()
+            await translator.release()
+        }
+        defer {
+            timeout.cancel()
+            sender.cancel()
+        }
+        var received: [CaptionEvent] = []
+        for await event in events {
+            received.append(event)
+            switch event {
+            case .line: await translator.release()
+            case .live(let text, let language)
+            where text == next.text && language == next.sourceLanguage && !next.isFinal:
+                await translator.release()
+            default: break
+            }
+        }
+        #expect(await !translator.overlapped)
+        #expect(!received.contains(.draft("Finished after Stop")))
+        #expect(!received.contains(.unavailable(nil)))
+        if next.isFinal && next.text == extensionText && !fail {
+            #expect(await translator.inputs == ["We should", extensionText])
+            #expect(received.last == .translated(0, "Finished after Stop"))
+        } else {
+            #expect(await translator.inputs == ["We should", extensionText, next.text])
+            let language = next.sourceLanguage ?? .english
+            let result = language.code + " " + next.text
+            #expect(received.last == (next.isFinal ? .translated(0, result) : .draft(result, sourceLanguage: language)))
         }
     }
 
