@@ -6,6 +6,107 @@ import Testing
 @Suite("Caption model")
 @MainActor
 struct CaptionModelTests {
+    @Test("a correction can start at the first word of a live turn")
+    func firstWordCorrection() {
+        let model = CaptionModel()
+        model.apply(.live("Fifteen tickets"), at: .zero)
+        model.apply(.draft("Пятнадцать билетов"), at: .zero)
+        let before = model.pair
+        model.apply(.live("Fifty tickets"), at: .milliseconds(300))
+        #expect(model.pair == before)
+        model.apply(.draft("Пятьдесят билетов"), at: .milliseconds(380))
+        #expect(model.pair == .init(source: "Fifty tickets", translation: "Пятьдесят билетов", settled: false))
+        model.apply(.live(""), at: .milliseconds(450))
+        #expect(model.pair == nil)
+    }
+
+    @Test("only the words that supplied a translation determine whether it is still valid")
+    func translatingPrefix() {
+        let model = CaptionModel()
+        model.apply(.live("Order 15"), at: .zero)
+        model.apply(.draft("Закажите 15"), at: .zero)
+        model.apply(.live("Order 15 seats"), at: .milliseconds(50))
+        model.apply(.live("Order 15 tickets"), at: .milliseconds(100))
+        #expect(model.pair?.translation == "Закажите 15")
+        model.apply(.live("Order 150"), at: .milliseconds(160))
+        #expect(model.pair?.source == "Order 15 tickets")
+        model.apply(.live("Different opening"), at: .milliseconds(165))
+        #expect(model.pair == .init(source: "Different opening", translation: nil, settled: false))
+    }
+
+    @Test("the bar replaces a draft atomically when the final contains more words")
+    func finalHandoff() throws {
+        let model = CaptionModel()
+        var engine = CaptionEngine()
+        for event in engine.consume(Utterance("We will ship")) { model.apply(event, at: .zero) }
+        model.apply(.draft("Мы выпустим"), at: .zero)
+        let before = try #require(model.pair)
+        for event in engine.consume(Utterance("We will ship tomorrow.", isFinal: true)) {
+            model.apply(event, at: .milliseconds(600))
+        }
+        #expect(model.latest?.source == "We will ship tomorrow.")
+        #expect(model.latest?.translation == nil)
+        model.advance(to: .milliseconds(684))
+        #expect(model.pair == before)
+        model.apply(.translated(0, "Мы выпустим завтра."), at: .milliseconds(685))
+        #expect(
+            model.pair == .init(source: "We will ship tomorrow.", translation: "Мы выпустим завтра.", settled: true))
+        model.advance(to: .seconds(1))
+        #expect(model.pair?.settled == true)
+    }
+
+    @Test("a revision keeps the prior pair together, then shows both corrected rows at once")
+    func revisedPair() {
+        let model = CaptionModel()
+        model.apply(.live("We need fifteen"), at: .zero)
+        model.apply(.draft("Нужно пятнадцать"), at: .zero)
+        let before = model.pair
+        model.apply(.live("We need fifty"), at: .milliseconds(400))
+        #expect(model.pair == before)
+        model.apply(.draft("Нужно пятьдесят"), at: .milliseconds(480))
+        #expect(model.pair == .init(source: "We need fifty", translation: "Нужно пятьдесят", settled: false))
+        model.apply(.live("We need thirty"), at: .milliseconds(900))
+        model.apply(.unavailable(nil), at: .milliseconds(950))
+        #expect(model.pair == .init(source: "We need thirty", translation: nil, settled: false))
+    }
+
+    @Test("neither a stalled translation nor another source can extend a handoff")
+    func handoffDeadline() {
+        let model = CaptionModel()
+        model.apply(.live("We need fifteen"), at: .zero)
+        model.apply(.draft("Нужно пятнадцать"), at: .zero)
+        model.apply(.live("We need fifty"), at: .milliseconds(200))
+        model.apply(.live("We need fifty today"), at: .milliseconds(270))
+        model.advance(to: .milliseconds(449))
+        #expect(model.pair?.source == "We need fifteen")
+        model.advance(to: .milliseconds(450))
+        #expect(model.pair == .init(source: "We need fifty today", translation: nil, settled: false))
+        model.apply(.draft("Сегодня нужно пятьдесят"), at: .milliseconds(480))
+        model.apply(.live("We need more"), at: .milliseconds(520))
+        model.apply(.live("We need more", sourceLanguage: nil), at: .milliseconds(525))
+        #expect(model.pair?.translation == nil)
+        model.clear()
+        model.advance(to: .seconds(1))
+        #expect(model.pair == nil)
+    }
+
+    @Test("a slower local translation can take 210 ms without dropping the translated row")
+    func delayedDraft() {
+        let model = CaptionModel()
+        model.apply(.live("We use a library"), at: .zero)
+        model.apply(.draft("Мы используем библиотеку"), at: .zero)
+        let first = model.pair
+        model.apply(.live("We use two libraries"), at: .milliseconds(420))
+        model.advance(to: .milliseconds(629))
+        #expect(model.pair == first)
+        model.apply(.draft("Мы используем две библиотеки"), at: .milliseconds(630))
+        #expect(model.pair?.translation == "Мы используем две библиотеки")
+        model.apply(.live("We use three libraries"), at: .milliseconds(840))
+        model.clear(keepingHistory: true)
+        model.advance(to: .seconds(2))
+        #expect(model.pair == nil)
+    }
+
     @Test("changing the language withdraws a draft even when the source text agrees")
     func languageChange() {
         let model = CaptionModel()

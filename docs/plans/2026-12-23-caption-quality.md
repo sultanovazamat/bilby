@@ -132,3 +132,100 @@ the release build, signature and Hardened Runtime verification, and the
 portable launch. The opt-in audio test ran separately. Compare
 `swift run BilbyPreview --output .build/quality-final` with the same
 Phase 1 scenes rendered on the original implementation.
+
+## Continuity of the translation
+
+A second replay sampled every presentation change, including the gap between
+the final original and its translation. The earlier scripted replay sampled
+only after both events. These gaps reset the stable-opening clock even when
+the first translated words came back unchanged.
+
+For a revision in the same speaking turn and language, keep both previous
+rows together until a replacement arrives. Even the first word can change.
+The deadline is 250 ms from the first revision. Another update cannot extend
+it. On expiry or failure, show the current original alone. A session reset
+discards pending rows. Committed history never receives a draft.
+
+The initial 150 ms bound failed a 210 ms delayed-response test. One TDT
+run with the shorter bound had two gaps totalling 119 ms on technical
+terms. They did not recur in a diagnostic replay, so their cause remains
+uncertain. The 250 ms cap covers the delayed-response test. It does not
+guarantee uninterrupted text on a busy machine.
+
+Throttle extensions of a draft. A changed hypothesis gets a new translation
+immediately, including a number that grows by a digit. Treating every partial
+word as a correction caused six extra requests on the four English turns.
+Long drafts now show at least two translated words, preserve the agreed
+prefix and withhold at most three new trailing words for 450 ms. Every
+displayed word comes from the latest translation once it replaces its
+predecessor. A final always takes precedence.
+
+The TDT prototype tries the first decode at 780 ms and takes 420 ms steps
+for the first three seconds before returning to one second steps. At 640 ms,
+the earlier first pass left the total erasure count unchanged at 39 on the
+English replay. More early decodes cost compute. Power use was not measured.
+
+### Comparison procedure
+
+Run `BILBY_AUDIO_PROBE=unified swift test --filter MultilingualProbe` and
+then the same command with `BILBY_AUDIO_PROBE=tdt`. Use a warmed recogniser
+and the installed English to Russian pair. Each session has four distinct
+English turns in the Samantha voice at rate 160 with 2.4 s gaps. The reference
+contains 46 words. Clock readings sample the model, including timer changes.
+The first draft can be wrong. A lasting opening must match an accepted
+two-word start without any later disappearance or replacement.
+
+For each successive nonempty translation in a turn, count the previous
+words after the common prefix. Sum across turns, dividing by total final
+translation words. Repeated erasures can count the same position more than
+once. Count blank intervals separately. Lowercase and ignore punctuation.
+These replay metrics do not assess whole-sentence translation quality.
+
+In the number correction preview, compare `quality-number` with
+`quality-number-waiting` before `quality-corrected`. In both appearances
+the old bar dropped the translation for the intermediate frame. The new
+frame is byte-identical to the preceding pair until both rows change 80 ms
+later. The final render matches the one before the change.
+
+### Measured outcomes
+
+One run per engine before and after, on the same Apple silicon Mac.
+The baseline is the second pre-change pass, which also counted gaps.
+All four runs had two recognition errors in 46 words, both in the technical
+turn. Median times in milliseconds start at speech onset except for the
+settled pair, timed from speech end.
+
+| Engine | First text | First translation | Lasting opening | Settled pair | Gaps | Erased words |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Unified before | 994.5 | 1134 | 4008 | 1454.5 | 4 | 35/39 |
+| Unified after | 989 | 1115 | 1296.5 | 1441 | 0 | 22/39 |
+| TDT before | 1121 | 1183.5 | 3223 | 695.5 | 7 | 39/39 |
+| TDT after | 891.5 | 944.5 | 1007.5 | 699 | 0 | 27/39 |
+
+The original gaps totalled 299 ms for Unified and 505 ms for TDT. Removing
+a gap prevents the clock from restarting. This explains much of the
+change in lasting opening time. The first translation in Unified still
+arrives at about 1.1 seconds.
+
+| Turn | Unified erasures | TDT erasures | Unified lasting opening after | TDT lasting opening after |
+| --- | ---: | ---: | ---: | ---: |
+| Release | 0 → 0 | 0 → 0 | 1087 | 1056 |
+| Technical terms | 12 → 10 | 5 → 7 | 4180 | 930 |
+| Phrasal verb | 1 → 1 | 2 → 4 | 1450 | 2239 |
+| Long negative | 22 → 11 | 32 → 16 | 1143 | 959 |
+
+The Russian phone-call verb stems were visible for 554 ms on the TDT
+baseline and zero in the final run. This narrow check cannot detect every
+wrong paraphrase. TDT still rewrote more words on the second and third
+turns. Neither engine reached the 800 ms median opening goal. These small,
+synthetic samples do not establish an improvement on calls or in reading
+comprehension. A hold can also keep an old pair visible briefly while a
+correction is in flight.
+
+Repeating the six-turn multilingual session gave the same four recognition
+errors in 35 words. The two English turns had lasting Russian openings at
+1022 and 970 ms. German to Russian was still unavailable locally.
+
+The continuity change passed `./Scripts/check.sh` (231 tests in 31 suites,
+core purity, release build, signing, Hardened Runtime and portable launch).
+The audio test is opt-in and ran separately in all three modes.

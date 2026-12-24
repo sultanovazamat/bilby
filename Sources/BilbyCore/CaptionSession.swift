@@ -49,7 +49,8 @@ public struct CaptionSession: Sendable {
                 guard !Task.isCancelled, !cancellation.isCancelled else { break }
                 pulse.heard()
                 let events = engine.consume(utterance)
-                if utterance.isFinal || engine.nextPending != nil || engine.draftable == nil
+                let draft = engine.draftable
+                if utterance.isFinal || engine.nextPending != nil || draft == nil
                     || lastLanguage != utterance.sourceLanguage
                 {
                     lastDraft = ""
@@ -73,12 +74,12 @@ public struct CaptionSession: Sendable {
                 }
                 guard !Task.isCancelled else { break }
 
-                // The words are recognised about 1.2 s before the model
-                // decides the sentence ended. Translating them now is what
-                // takes the reader's wait from 1.6 s down to under half.
-                if let source = utterance.sourceLanguage, !source.matches(target), let draft = engine.draftable,
+                // An extension can wait behind the previous draft. A revision
+                // invalidates it, and might be the last update before a pause.
+                if let source = utterance.sourceLanguage, !source.matches(target), let draft,
                     draft != lastDraft,
-                    lastDraftAt.map({ ContinuousClock.now - $0 >= draftInterval }) ?? true
+                    !DraftPresentation.stillApplies(lastDraft, to: draft)
+                        || lastDraftAt.map({ ContinuousClock.now - $0 >= draftInterval }) ?? true
                 {
                     lastDraft = draft
                     lastDraftAt = ContinuousClock.now

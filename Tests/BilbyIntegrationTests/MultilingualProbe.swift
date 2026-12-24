@@ -10,6 +10,8 @@ import Translation
 /// a speech synthesiser. Only synthetic audio and aggregate measurements here.
 @Suite("Apple Silicon replay")
 struct MultilingualProbe {
+    private static let mode = ProcessInfo.processInfo.environment["BILBY_AUDIO_PROBE"] ?? ""
+
     private struct Turn {
         let voice: String
         let reference: String
@@ -23,6 +25,38 @@ struct MultilingualProbe {
         var visibleFinalMS: Int?
         var opening = ""
         var since: Int?
+        var firstTranslationMS: Int?
+        var lastWords: [Substring] = []
+        var erased = 0
+        var gapStart: Int?
+        var gaps = 0
+        var blankMS = 0
+        var phoneStart: Int?
+        var phoneMS = 0
+
+        mutating func observeTranslation(_ words: [Substring], at now: Int) {
+            observeOpening(words.prefix(2).joined(separator: " "), at: now)
+            if words.contains(where: { $0.hasPrefix("позвон") || $0.hasPrefix("звон") }) {
+                if phoneStart == nil { phoneStart = now }
+            } else if let phoneStart {
+                phoneMS += now - phoneStart
+                self.phoneStart = nil
+            }
+            guard !words.isEmpty else {
+                if firstTranslationMS != nil, gapStart == nil {
+                    gapStart = now
+                    gaps += 1
+                }
+                return
+            }
+            if firstTranslationMS == nil { firstTranslationMS = now - start }
+            if let gapStart {
+                blankMS += now - gapStart
+                self.gapStart = nil
+            }
+            erased += lastWords.count - zip(lastWords, words).prefix(while: ==).count
+            lastWords = words
+        }
 
         // A disappearance or replacement restarts the clock, including
         // between the last draft and the authoritative translation.
@@ -36,6 +70,20 @@ struct MultilingualProbe {
             guard let since, visibleFinalMS != nil, acceptedOpenings.contains(opening) else { return nil }
             return since - start
         }
+    }
+
+    @Test("a gap has a duration and does not turn into a whole sentence of word erasures")
+    func gapAccounting() {
+        var turn = Turn(voice: "", reference: "", start: 100)
+        turn.observeTranslation([], at: 140)
+        turn.observeTranslation(words("Мы собираемся позвонить"), at: 200)
+        turn.observeTranslation([], at: 320)
+        turn.observeTranslation([], at: 340)
+        turn.observeTranslation(words("Мы собираемся отменить."), at: 400)
+        #expect(turn.firstTranslationMS == 100)
+        #expect(turn.phoneMS == 120)
+        #expect(turn.gaps == 1 && turn.blankMS == 80)
+        #expect(turn.erased == 1)
     }
 
     @Test("a translated opening must survive until the final pair")
@@ -123,32 +171,49 @@ struct MultilingualProbe {
     }
 
     @MainActor
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["BILBY_AUDIO_PROBE"] == "1"))
+    @Test(.enabled(if: ["1", "unified", "tdt"].contains(Self.mode)))
     func syntheticSwitches() async throws {
-        var turns = [
-            Turn(
-                voice: "Samantha", reference: "We will ship the new version on Tuesday.",
-                acceptedOpenings: ["мы выпустим", "мы отправим", "мы поставим", "мы доставим", "во вторник"]),
-            Turn(
-                voice: "Anna", reference: "Wir liefern die neue Version am Dienstag.",
-                acceptedOpenings: ["мы поставляем", "мы доставляем", "мы поставим", "мы выпускаем", "во вторник"]),
-            Turn(voice: "Milena", reference: "Сегодня мы выпускаем новую версию."),
-            Turn(voice: "Anna", reference: "Ja."),
-            Turn(
-                voice: "Samantha", reference: "We use SQLite and PyTorch for this project.",
-                acceptedOpenings: ["мы используем"]),
-            Turn(voice: "Milena", reference: "Давайте задеплоим новую версию на staging."),
-        ]
+        let switches = Self.mode == "1"
+        let release = Turn(
+            voice: "Samantha", reference: "We will ship the new version on Tuesday.",
+            acceptedOpenings: ["мы выпустим", "мы отправим", "мы поставим", "мы доставим", "во вторник"])
+        let technical = Turn(
+            voice: "Samantha", reference: "We use SQLite and PyTorch for this project.",
+            acceptedOpenings: ["мы используем"])
+        var turns =
+            switches
+            ? [
+                release,
+                Turn(
+                    voice: "Anna", reference: "Wir liefern die neue Version am Dienstag.",
+                    acceptedOpenings: ["мы поставляем", "мы доставляем", "мы поставим", "мы выпускаем", "во вторник"]),
+                Turn(voice: "Milena", reference: "Сегодня мы выпускаем новую версию."),
+                Turn(voice: "Anna", reference: "Ja."),
+                technical,
+                Turn(voice: "Milena", reference: "Давайте задеплоим новую версию на staging."),
+            ]
+            : [
+                release, technical,
+                Turn(
+                    voice: "Samantha", reference: "We are going to call off tomorrow’s launch.",
+                    acceptedOpenings: ["мы собираемся", "мы отменим", "мы отменяем", "мы планируем"]),
+                Turn(
+                    voice: "Samantha",
+                    reference: "Never deploy the new version of the billing service to production before "
+                        + "the database migration has finished on all three servers.",
+                    acceptedOpenings: ["никогда не"]),
+            ]
         var samples = [Float](repeating: 0, count: 3200)
         for index in turns.indices {
             turns[index].start = samples.count / 16
             samples += try synthesize(turns[index])
             turns[index].end = samples.count / 16
-            samples += [Float](repeating: 0, count: 19_200)
+            samples += [Float](repeating: 0, count: switches ? 19_200 : 38_400)
         }
 
         let audio = samples
-        let recognizer = RecognitionPath.multilingual.make()
+        let path: RecognitionPath = Self.mode == "unified" ? .unified : .multilingual
+        let recognizer = path.make()
         let ready = await recognizer.warmUp { _ in }
         try #require(ready == .ready)
         for code in ["en", "de"] {
@@ -157,7 +222,7 @@ struct MultilingualProbe {
             print("pair \(code) to ru installed=\(status == .installed)")
         }
         let model = CaptionModel()
-        let start = ContinuousClock.now
+        let start = ContinuousClock.now + (switches ? .zero : .seconds(2))
         let stream = recognizer.utterances { Self.paced(audio, start: start) }
         let session = CaptionSession(translator: AppleTranslator(), target: Language("ru"))
         var translated: [Int] = []
@@ -165,17 +230,21 @@ struct MultilingualProbe {
         // A held pair can change when its timer expires between events.
         // Observe the presentation model at both kinds of transition.
         func observePair() {
-            guard let pair = model.pair, !pair.source.isEmpty else { return }
             let now = ms(ContinuousClock.now - start)
-            let index =
-                pair.source == model.live
-                ? turns.lastIndex(where: { $0.start <= now })
-                : turns.lastIndex(where: { $0.output.dropFirst() == pair.source })
-            guard let i = index else { return }
+            let current = turns.lastIndex(where: { $0.start <= now })
+            guard let pair = model.pair, !pair.source.isEmpty else {
+                if let current, turns[current].visibleFinalMS == nil {
+                    turns[current].observeTranslation([], at: now)
+                }
+                return
+            }
+            // A pending replacement can show the preceding draft even
+            // after model.live has changed. The fixtures have distinct finals.
+            let index = turns.lastIndex(where: { $0.output.dropFirst() == pair.source }) ?? current
+            guard let i = index, turns[i].visibleFinalMS == nil else { return }
             if turns[i].firstMS == nil { turns[i].firstMS = now - turns[i].start }
-            let opening = words(pair.translation ?? "").prefix(2).joined(separator: " ")
-            turns[i].observeOpening(opening, at: now)
-            if pair.settled, turns[i].visibleFinalMS == nil { turns[i].visibleFinalMS = now - turns[i].end }
+            turns[i].observeTranslation(words(pair.translation ?? ""), at: now)
+            if pair.settled { turns[i].visibleFinalMS = now - turns[i].end }
         }
         model.onTimedChange = observePair
         defer { model.onTimedChange = nil }
@@ -200,11 +269,17 @@ struct MultilingualProbe {
                 "turn \(i + 1) language=\(turn.language ?? "-") errors=\(errors(turn))/\(words(turn.reference).count) "
                     + "firstPairMS=\(turn.firstMS ?? -1) finalLagMS=\(turn.finalMS ?? -1) "
                     + "visibleFinalMS=\(turn.visibleFinalMS ?? -1) lastingOpeningMS=\(turn.lastingOpeningMS ?? -1) "
+                    + "firstTranslationMS=\(turn.firstTranslationMS ?? -1) erased=\(turn.erased)/\(turn.lastWords.count) "
+                    + "gaps=\(turn.gaps) blankMS=\(turn.blankMS) phoneMS=\(turn.phoneMS) "
                     + "stop=\(punctuation)")
         }
         print("synthetic lines=\(lines) translated=\(translated)")
         #expect(lines == turns.count)
-        #expect(turns.prefix(3).map(\.language) == ["en", "de", "ru"])
+        if switches {
+            #expect(turns.prefix(3).map(\.language) == ["en", "de", "ru"])
+        } else {
+            #expect(turns.allSatisfy { $0.language == "en" && $0.visibleFinalMS != nil })
+        }
         #expect(model.lines.count == lines)
     }
 }

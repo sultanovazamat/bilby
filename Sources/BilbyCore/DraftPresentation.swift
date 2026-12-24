@@ -1,4 +1,4 @@
-/// Delay one new trailing word on longer hypotheses. Agreement is only
+/// Delay up to three new trailing words on longer hypotheses. Agreement is only
 /// evidence for display. Nothing here commits a word to the transcript.
 public struct DraftPresentation: Sendable {
     public private(set) var visible = ""
@@ -6,6 +6,16 @@ public struct DraftPresentation: Sendable {
     private var previous = ""
 
     public init() {}
+
+    /// The translator and the bar must agree on what invalidates a draft.
+    /// Unified can extend an incomplete word every 160 ms. Keep those
+    /// extensions throttled, except when they change a numeric value.
+    /// For example, "15 seats" extends "15", but "150" replaces it.
+    public static func stillApplies(_ source: String, to update: String) -> Bool {
+        guard update.hasPrefix(source) else { return false }
+        guard source.last?.isNumber == true, let next = update.dropFirst(source.count).first else { return true }
+        return next.isWhitespace
+    }
 
     public mutating func update(_ translation: String, source: String, at now: Duration) {
         let words = translation.split(whereSeparator: \.isWhitespace)
@@ -15,8 +25,12 @@ public struct DraftPresentation: Sendable {
         // that slot again would also penalise the correction.
         let corrected = visible != previous && old.count == words.count && common == words.count - 1
         previous = translation
-        if source.wordCount >= 5, words.count >= 3, common < words.count, !corrected, let last = words.last {
-            visible = translation[..<last.startIndex].trimmed
+        // Show an opening immediately. Expose every previously visible
+        // position, even if its value has changed. Only the newest hypothesis
+        // supplies text, so a correction can never inherit a stale word.
+        let reveal = max(2, common, visible.wordCount, words.count - 3)
+        if source.wordCount >= 5, reveal < words.count, !corrected {
+            visible = translation[..<words[reveal].startIndex].trimmed
             revealAt = now + .milliseconds(450)
         } else {
             visible = translation

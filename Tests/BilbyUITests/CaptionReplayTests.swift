@@ -8,6 +8,34 @@ import Testing
 @MainActor
 @Suite("Caption replay")
 struct CaptionReplayTests {
+    @Test("the unconfirmed end of a growing clause does not displace the agreed prefix")
+    func changingTail() {
+        var presentation = DraftPresentation()
+        presentation.update("Мы будем готовы", source: "We will be", at: .zero)
+        presentation.update(
+            "Мы будем готовы к началу работ", source: "We will be ready for the start", at: .milliseconds(400))
+        #expect(presentation.visible == "Мы будем готовы")
+        presentation.update(
+            "Мы будем готовы к запуску завтра", source: "We will be ready for the launch tomorrow",
+            at: .milliseconds(800))
+        #expect(presentation.visible == "Мы будем готовы к")
+        presentation.advance(to: .milliseconds(1250))
+        #expect(presentation.visible == "Мы будем готовы к запуску завтра")
+    }
+
+    @Test("a longer revision changes a visible number immediately and never splices drafts")
+    func correctedPrefix() {
+        var presentation = DraftPresentation()
+        presentation.update("Нужно пятнадцать мест", source: "We need fifteen seats", at: .zero)
+        let correction = "Нужно пятьдесят мест на следующий рейс"
+        presentation.update(correction, source: "We need fifty seats for the next flight", at: .milliseconds(410))
+        #expect(presentation.visible.hasPrefix("Нужно пятьдесят"))
+        #expect(correction.hasPrefix(presentation.visible))
+        presentation.update(
+            "Нам не нужны места на этот рейс", source: "We do not need seats for this flight", at: .milliseconds(820))
+        #expect(presentation.visible.hasPrefix("Нам не нужны"))
+    }
+
     private struct Sample {
         let ms: Int
         let text: String

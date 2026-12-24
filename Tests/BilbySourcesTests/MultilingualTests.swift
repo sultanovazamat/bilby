@@ -60,7 +60,7 @@ struct MultilingualTests {
         let silence = [Float](repeating: 0, count: 320)
         let voice = [Float](repeating: 0.1, count: 320)
         for _ in 0..<100 { #expect(window.append(silence).isEmpty) }
-        let updates = (0..<55).flatMap { _ in window.append(voice) }
+        let updates = (0..<50).flatMap { _ in window.append(voice) }
         #expect(updates.count == 1)
         #expect(updates.first?.final == false)
         let ended = (0..<80).flatMap { _ in window.append(silence) }
@@ -71,6 +71,25 @@ struct MultilingualTests {
         #expect(continuous.filter(\.final).count == 1)
         #expect(continuous.allSatisfy { $0.samples.count <= 12 * 16_000 })
         #expect(window.finish()?.final == true)
+    }
+
+    @Test("a fresh turn gets an early first pass and an update before its tentative word expires")
+    func earlyWindows() {
+        var window = SpeechWindow()
+        let voice = [Float](repeating: 0.1, count: 16_000 * 2)
+        let silence = [Float](repeating: 0, count: 8000)
+        for start in [Duration.zero, .milliseconds(2500)] {
+            let drafts = window.append(voice)
+            #expect(drafts.first.map { $0.at - start <= .milliseconds(800) } == true)
+            #expect(drafts.count >= 3)
+            for (a, b) in zip(drafts, drafts.dropFirst()) {
+                let interval = b.at - a.at
+                #expect(interval >= .milliseconds(400) && interval < .milliseconds(450))
+            }
+            let final = window.append(silence)
+            #expect(final.count == 1)
+            #expect(final.first?.final == true)
+        }
     }
 
     @Test("a brief hesitation stays inside the window, a half-second pause closes it")

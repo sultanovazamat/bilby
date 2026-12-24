@@ -43,6 +43,7 @@ public final class CaptionModel {
 
     private var currentID: Line.ID?
     private var settledThrough: Line.ID?
+    private var handoff: (pair: Pair, until: Duration, lineID: Line.ID?)?
     private var held: Pair?
     private var holdUntil: Duration?
     private var waiting: [Pair] = []
@@ -57,6 +58,7 @@ public final class CaptionModel {
         timer = nil
         currentID = nil
         settledThrough = keepingHistory ? latest?.id : nil
+        handoff = nil
         held = nil
         waiting.removeAll()
         holdUntil = nil
@@ -72,6 +74,7 @@ public final class CaptionModel {
 
     public var pair: Pair? {
         if let held { return held }
+        if let handoff { return handoff.pair }
         if !live.isEmpty, !draft.isEmpty || currentID == nil || currentID == settledThrough {
             return Pair(source: live, translation: draft.isEmpty ? nil : draft, settled: false)
         }
@@ -93,7 +96,11 @@ public final class CaptionModel {
         advance(to: now)
         switch event {
         case .live(let text, let language):
-            if liveLanguage != language || !text.hasPrefix(live) {
+            let basis = draftSource.isEmpty ? live : draftSource
+            if liveLanguage != language || !DraftPresentation.stillApplies(basis, to: text) {
+                if handoff?.lineID == nil {
+                    keepPair(for: text, language: language, at: now)
+                }
                 clearDraft()
             } else if text != live {
                 presentation.supersede()
@@ -103,6 +110,7 @@ public final class CaptionModel {
             if !text.isEmpty { status = nil }
         case .line(let line):
             status = nil
+            keepPair(for: line.source, language: line.sourceLanguage, at: now, lineID: line.id)
             lines.append(line)
             if lines.count > Self.historyLimit { lines.removeFirst(lines.count - Self.historyLimit) }
             currentID = line.id
@@ -110,18 +118,38 @@ public final class CaptionModel {
             provisional =
                 !draft.isEmpty && line.sourceLanguage == liveLanguage
                     && (line.source == draftSource || body == draftSource) ? draft : nil
+            if provisional != nil { handoff = nil }
             live = ""
             liveLanguage = nil
             clearDraft()
         case .translated(let id, let text):
             settle(id, translation: text, at: now)
         case .unavailable(let id):
-            if let id { settle(id, translation: nil, at: now) } else { clearDraft() }
+            if let id {
+                settle(id, translation: nil, at: now)
+            } else {
+                handoff = nil
+                clearDraft()
+            }
         case .draft(let text, let language):
             guard !live.isEmpty, liveLanguage == language else { return }
+            handoff = nil
             draftSource = live
             presentation.update(text, source: live, at: now)
         }
+    }
+
+    // The active utterance ends at .line or an empty .live. Even its first
+    // word can change. Never attach the old translation to a revised number.
+    private func keepPair(for text: String, language: Language?, at now: Duration, lineID: Line.ID? = nil) {
+        guard !text.isEmpty, !live.isEmpty, let language, language == liveLanguage,
+            !draft.isEmpty || lineID != nil, let previous = pair, !previous.settled, previous.translation != nil
+        else {
+            handoff = nil
+            return
+        }
+        // Bound stale content even when a slow revision is overtaken by its final.
+        handoff = (previous, handoff?.until ?? now + .milliseconds(250), lineID)
     }
 
     private func clearDraft() {
@@ -133,6 +161,7 @@ public final class CaptionModel {
         guard currentID != nil, id > (settledThrough ?? -1), let index = lines.lastIndex(where: { $0.id == id }),
             lines[index].translation == nil
         else { return }
+        if handoff?.lineID == id { handoff = nil }
         settledThrough = id
         if let translation { lines[index] = lines[index].translated(translation) }
         if id == currentID { provisional = nil }
@@ -159,6 +188,7 @@ public final class CaptionModel {
 
     func advance(to now: Duration) {
         presentation.advance(to: now)
+        if let handoff, now >= handoff.until { self.handoff = nil }
         if let holdUntil, now >= holdUntil {
             held = nil
             self.holdUntil = nil
@@ -170,7 +200,7 @@ public final class CaptionModel {
 
     private func schedule() {
         timer?.cancel()
-        guard let deadline = [holdUntil, presentation.revealAt].compactMap({ $0 }).min() else { return }
+        guard let deadline = [holdUntil, presentation.revealAt, handoff?.until].compactMap({ $0 }).min() else { return }
         let instant = start + deadline
         timer = Task { [weak self] in
             do { try await Task.sleep(until: instant, clock: .continuous) } catch { return }

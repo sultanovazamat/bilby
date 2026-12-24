@@ -160,7 +160,17 @@ struct Preview {
         model.clear()
         update("Fifteen people", "Пятнадцать человек")
         try frame("number")
-        update("Fifteen, sorry, fifty people.", "Пятьдесят человек.", final: true)
+        time += .milliseconds(400)
+        for event in engine.consume(Utterance("Fifteen, sorry, fifty people.", isFinal: true)) {
+            model.apply(event, at: time)
+        }
+        // Capture the frame between the final source and the translation.
+        // Applying both at the same instant would conceal a blank row.
+        try frame("number-waiting")
+        time += .milliseconds(80)
+        if let line = engine.nextPending {
+            for event in engine.resolve(line.id, translation: "Пятьдесят человек.") { model.apply(event, at: time) }
+        }
         try frame("corrected")
         model.clear()
         update("One. Two.", nil, final: true)

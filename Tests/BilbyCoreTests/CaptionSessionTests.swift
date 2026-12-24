@@ -64,6 +64,38 @@ struct CaptionSessionTests {
         }
     }
 
+    @Test("a correction replaces an invalidated draft even while extensions are throttled")
+    func correctionDuringThrottle() async {
+        let recorder = RecordingTranslator()
+        let session = CaptionSession(translator: recorder, target: Language("ru"), draftInterval: .seconds(10))
+        let inputs = [
+            Utterance("We need fifteen"), Utterance("We need fifteen seats"),
+            Utterance("We need fifty seats"), Utterance("We need fifty seats"),
+        ]
+        var drafts: [String] = []
+        for await event in session.events(from: stream(inputs)) {
+            if case .draft(let text, _) = event { drafts.append(text) }
+        }
+        #expect(drafts == ["[ru] We need fifteen", "[ru] We need fifty seats"])
+    }
+
+    @Test("a longer number is a correction even if the previous digits are a prefix")
+    func extendingANumber() async {
+        let recorder = RecordingTranslator()
+        let session = CaptionSession(translator: recorder, target: Language("ru"), draftInterval: .seconds(10))
+        for await _ in session.events(from: stream([Utterance("Order 15"), Utterance("Order 150")])) {}
+        #expect(await recorder.inputs == ["Order 15", "Order 150"])
+    }
+
+    @Test("streaming pieces completing a word still respect the draft interval")
+    func wordPiecesDuringThrottle() async {
+        let recorder = RecordingTranslator()
+        let session = CaptionSession(translator: recorder, target: Language("ru"), draftInterval: .seconds(10))
+        let inputs = [Utterance("The data"), Utterance("The databa"), Utterance("The database")]
+        for await _ in session.events(from: stream(inputs)) {}
+        #expect(await recorder.inputs == ["The data"])
+    }
+
     @Test("a growing or single 21-word hypothesis retains its opening at the translator", arguments: [true, false])
     func intactDraft(growing: Bool) async {
         let source =

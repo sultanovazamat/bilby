@@ -11,11 +11,15 @@ struct SpeechWindow {
 
     private static let rate = 16_000
     private static let frameSize = 320
+    // Spend extra decodes on the start of a turn, when each prediction
+    // is short. Keep the old per-second budget for long audio.
+    private static let firstPass = 39 * frameSize
+    private static let earlyStep = 21 * frameSize
     private var frame: [Float] = []
     private var samples: [Float] = []
     private var quiet = 0
     private var elapsed = 0
-    private var nextDraft = rate
+    private var nextDraft = firstPass
 
     mutating func append(_ audio: [Float]) -> [Update] {
         var outputs: [Update] = []
@@ -57,9 +61,9 @@ struct SpeechWindow {
         if final {
             samples = []
             quiet = 0
-            nextDraft = Self.rate
+            nextDraft = Self.firstPass
         } else {
-            nextDraft = samples.count + Self.rate
+            nextDraft = samples.count + (samples.count < 3 * Self.rate ? Self.earlyStep : Self.rate)
         }
         return update
     }
